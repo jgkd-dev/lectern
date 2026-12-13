@@ -1,0 +1,239 @@
+"""lectern API: receives audio chunks, queues them for transcription and serves
+the transcript. No auth before 0.4: bind it to 127.0.0.1 only."""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, PlainTextResponse
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .config import Settings
+from .db import Database
+from .transcriber import Transcriber, WhisperTranscriber
+from .worker import Worker
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("lectern")
+
+# A worker that has not looped for this long is reported as stalled. One
+# chunk normally takes a few seconds; allow for a slow first model load.
+STALL_SECONDS = 120
+
+
+class SessionIn(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    keep_audio: bool | None = None
+
+
+class SessionPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    keep_audio: bool | None = None
+    ended: bool | None = None
+
+
+def fmt_ts(ms: int) -> str:
+    s = ms // 1000
+    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+def create_app(settings: Settings | None = None, transcriber: Transcriber | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    settings.audio_dir.mkdir(parents=True, exist_ok=True)
+    db = Database(settings.db_path)
+    worker = Worker(db, transcriber or WhisperTranscriber(settings), settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if settings.start_worker:
+            worker.start()
+        yield
+        worker.stop()
+        db.close()
+
+    app = FastAPI(title="lectern", version=__version__, lifespan=lifespan)
+    app.state.db = db
+    app.state.worker = worker
+    app.state.settings = settings
+
+    def session_or_404(sid: str) -> dict:
+        s = db.get_session(sid)
+        if not s:
+            raise HTTPException(404, "session not found")
+        return s
+
+    @app.get("/api/health")
+    def health() -> dict:
+        return {"ok": True, "version": __version__}
+
+    @app.get("/api/status")
+    def status() -> dict:
+        q = db.queue_depth()
+        stalled = settings.start_worker and (
+            not worker.alive or time.time() - worker.heartbeat > STALL_SECONDS)
+        return {
+            "version": __version__,
+            "model": settings.whisper_model,
+            "model_state": worker.model_state,
+            "model_error": worker.model_error,
+            "worker_alive": worker.alive,
+            "worker_stalled": stalled,
+            "current_chunk": worker.current_chunk,
+            "last_error": worker.last_error,
+            "queued_chunks": q["queued"] + q["processing"],
+            "queued_audio_ms": q["queued_ms"],
+            "speed": db.recent_speed(),  # processing time / audio time; < 1 keeps up
+            "keep_audio_default": settings.keep_audio_default,
+        }
+
+    @app.get("/api/sessions")
+    def list_sessions() -> list[dict]:
+        return db.list_sessions()
+
+    @app.post("/api/sessions", status_code=201)
+    def create_session(body: SessionIn) -> dict:
+        title = (body.title or "").strip() or "Lecture " + datetime.now().strftime("%d %b %Y %H:%M")
+        keep = settings.keep_audio_default if body.keep_audio is None else body.keep_audio
+        return db.create_session(title, keep)
+
+    @app.get("/api/sessions/{sid}")
+    def get_session(sid: str) -> dict:
+        s = session_or_404(sid)
+        chunks = db.list_chunks(sid)
+        counts = {k: 0 for k in ("queued", "processing", "done", "failed")}
+        for c in chunks:
+            counts[c["status"]] = counts.get(c["status"], 0) + 1
+        received = max((c["start_ms"] + c["duration_ms"] for c in chunks), default=0)
+        transcribed = max((c["start_ms"] + c["duration_ms"] for c in chunks if c["status"] == "done"),
+                          default=0)
+        pending_ms = sum(c["duration_ms"] for c in chunks if c["status"] in ("queued", "processing"))
+        s.update(
+            chunk_counts=counts,
+            received_until_ms=received,
+            transcribed_until_ms=transcribed,
+            pending_audio_ms=pending_ms,
+            next_seq=max((c["seq"] for c in chunks), default=-1) + 1,
+            failed=[{"id": c["id"], "seq": c["seq"], "start_ms": c["start_ms"],
+                     "duration_ms": c["duration_ms"], "error": c["error"],
+                     "has_audio": c["audio_path"] is not None}
+                    for c in chunks if c["status"] == "failed"],
+            gaps=_gaps(chunks),
+        )
+        return s
+
+    @app.patch("/api/sessions/{sid}")
+    def patch_session(sid: str, body: SessionPatch) -> dict:
+        session_or_404(sid)
+        title = body.title.strip() if body.title is not None else None
+        return db.update_session(sid, title=title or None, keep_audio=body.keep_audio,
+                                 ended=body.ended)  # type: ignore[return-value]
+
+    @app.delete("/api/sessions/{sid}", status_code=204)
+    def delete_session(sid: str) -> Response:
+        session_or_404(sid)
+        for p in db.delete_session(sid):
+            Path(p).unlink(missing_ok=True)
+        d = settings.audio_dir / sid
+        if d.is_dir() and not any(d.iterdir()):
+            d.rmdir()
+        return Response(status_code=204)
+
+    @app.put("/api/sessions/{sid}/chunks/{seq}")
+    async def put_chunk(sid: str, seq: int, request: Request, response: Response,
+                        start_ms: int = Query(ge=0), duration_ms: int = Query(gt=0, le=600_000)) -> dict:
+        """Store one chunk of audio. Idempotent: the browser retries until it gets
+        a 2xx, and a chunk it already sent is acknowledged, not stored twice."""
+        session_or_404(sid)
+        if seq < 0:
+            raise HTTPException(422, "seq must be >= 0")
+        existing = db.find_chunk(sid, seq)
+        if existing:
+            response.status_code = 200
+            return _chunk_out(existing)
+
+        folder = settings.audio_dir / sid
+        folder.mkdir(parents=True, exist_ok=True)
+        final = folder / f"{seq:06d}.wav"
+        tmp = folder / f".{seq:06d}.{uuid.uuid4().hex}.part"
+        size = 0
+        try:
+            with open(tmp, "wb") as f:
+                async for part in request.stream():
+                    size += len(part)
+                    if size > settings.max_chunk_bytes:
+                        raise HTTPException(413, "chunk too large")
+                    f.write(part)
+                f.flush()
+                os.fsync(f.fileno())
+            if size == 0:
+                raise HTTPException(422, "empty chunk")
+            os.replace(tmp, final)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+        existing = db.find_chunk(sid, seq)  # a concurrent retry may have won
+        if existing:
+            response.status_code = 200
+            return _chunk_out(existing)
+        chunk = db.add_chunk(sid, seq, start_ms, duration_ms, str(final))
+        worker.notify()
+        response.status_code = 201
+        return _chunk_out(chunk)
+
+    @app.get("/api/sessions/{sid}/chunks/{seq}/audio")
+    def chunk_audio(sid: str, seq: int) -> FileResponse:
+        session_or_404(sid)
+        c = db.find_chunk(sid, seq)
+        if not c or not c["audio_path"] or not Path(c["audio_path"]).exists():
+            raise HTTPException(404, "no audio kept for this chunk")
+        return FileResponse(c["audio_path"], media_type="audio/wav",
+                            filename=f"lectern-{sid[:8]}-{seq:06d}.wav")
+
+    @app.post("/api/sessions/{sid}/retry")
+    def retry_failed(sid: str, chunk_id: int | None = None) -> dict:
+        session_or_404(sid)
+        n = db.retry_chunks(sid, chunk_id)
+        worker.notify()
+        return {"requeued": n}
+
+    @app.get("/api/sessions/{sid}/segments")
+    def segments(sid: str, after_id: int = 0) -> list[dict]:
+        session_or_404(sid)
+        return db.segments(sid, after_id)
+
+    @app.get("/api/sessions/{sid}/transcript.txt", response_class=PlainTextResponse)
+    def transcript_txt(sid: str) -> PlainTextResponse:
+        s = session_or_404(sid)
+        lines = [f"{s['title']}", f"Started {s['created_at']}", ""]
+        lines += [f"[{fmt_ts(g['start_ms'])}] {g['text']}" for g in db.segments(sid)]
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in s["title"])[:60]
+        return PlainTextResponse(
+            "\n".join(lines) + "\n",
+            headers={"Content-Disposition": f'attachment; filename="{safe or "transcript"}.txt"'})
+
+    return app
+
+
+def _chunk_out(c: dict) -> dict:
+    return {k: c[k] for k in ("id", "session_id", "seq", "start_ms", "duration_ms", "status")}
+
+
+def _gaps(chunks: list[dict], tolerance_ms: int = 1500) -> list[dict]:
+    """Stretches of the session with no audio: capture stopped and resumed, or
+    chunks still waiting in the browser."""
+    gaps = []
+    ordered = sorted(chunks, key=lambda c: c["start_ms"])
+    for a, b in zip(ordered, ordered[1:]):
+        end = a["start_ms"] + a["duration_ms"]
+        if b["start_ms"] - end > tolerance_ms:
+            gaps.append({"from_ms": end, "to_ms": b["start_ms"]})
+    return gaps
+

@@ -1,0 +1,37 @@
+# lectern: `docker compose up`, then open http://localhost:8080 in Chrome.
+# Ports are bound to 127.0.0.1 only. There is no sign-in before 0.4, so do not
+# expose these ports to a network.
+name: lectern
+
+services:
+  api:
+    build: ./api
+    restart: unless-stopped
+    # Run as you, so files in ./data belong to you. Set LECTERN_UID/GID in .env
+    # if `id -u` is not 1000.
+    user: "${LECTERN_UID:-1000}:${LECTERN_GID:-1000}"
+    environment:
+      LECTERN_DATA_DIR: /data
+      HF_HOME: /data/models
+      HOME: /tmp
+      WHISPER_MODEL: ${WHISPER_MODEL:-small.en}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-4}
+      WHISPER_BEAM_SIZE: ${WHISPER_BEAM_SIZE:-1}
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-en}
+      LECTERN_KEEP_AUDIO: ${LECTERN_KEEP_AUDIO:-false}
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:${LECTERN_API_PORT:-8000}:8000"
+
+  web:
+    build:
+      context: ./web
+      args:
+        VITE_SOURCE_URL: ${LECTERN_SOURCE_URL:-}
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:${LECTERN_PORT:-8080}:80"

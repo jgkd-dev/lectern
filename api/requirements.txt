@@ -1,0 +1,5 @@
+fastapi==0.168.0
+uvicorn==0.56.0
+faster-whisper==1.2.1
+# faster-whisper 1.2.1 calls av.open(metadata_errors=...), which PyAV 19 removed.
+av==18.1.1
