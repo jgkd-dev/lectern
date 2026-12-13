@@ -2,9 +2,9 @@
 
 # lectern.
 
-Self-hosted lecture notes. lectern listens to an online lecture (for example Microsoft Teams in the browser), transcribes it on your own machine, and turns the transcript into structured notes and a summary.
+Self-hosted lecture transcription and summaries. lectern listens to an online lecture (for example Microsoft Teams in the browser), transcribes it on your own machine, and summarises the transcript.
 
-> **Status: 0.1 listen.** Capture, chunking, live transcript and saved sessions work. Notes and summaries arrive in 0.2. See the [plan](docs/PLAN.md).
+> **Status: 0.1 listen.** Capture, chunking, live transcript and saved sessions work. Summaries and Markdown export arrive in 0.2. See the [plan](docs/PLAN.md).
 
 ## What 0.1 does
 - Captures a Chrome tab's audio, with your microphone optional
@@ -30,7 +30,7 @@ To record:
 3. Keep the lectern tab open and switch to the lecture. The lectern tab title shows `● REC`, or `⚠` when something is wrong.
 4. Press **Stop recording** at the end. If the page was reloaded or capture stopped, press **Resume capture**: the same session continues.
 
-Everything is bound to 127.0.0.1. There is no sign-in before 0.4, so do not expose the ports.
+Everything is bound to 127.0.0.1. There is no sign-in before 0.3, so do not expose the ports.
 
 ## Choosing a Whisper model
 Measured on an Intel i7-1165G7 (4 cores, 8 threads, AVX-512, no GPU) with 11 minutes of real speech (LibriVox recordings) in 15 s chunks, int8, 4 threads, beam size 1. Speed is processing time divided by audio length; lower is faster, and below 1 keeps up.

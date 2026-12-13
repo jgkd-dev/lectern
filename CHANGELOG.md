@@ -2,6 +2,11 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+### Changed
+- Scope: lectern transcribes and summarises lectures. Milestones are now 0.1 listen, 0.2 summarise (with Markdown export) and 0.3 self-host (sign-in through any OIDC provider). Module organisation and search are no longer planned.
+- Plan: added an optional, off-by-default webhook for finished summaries under "Later"
+
 ## [0.1.0] - 2026-12-13
 ### Added
 - Capture a Chrome tab's audio with `getDisplayMedia`, with the microphone optional, through an AudioWorklet: gap-free 16 kHz chunks of 12–17 s, cut at quiet points

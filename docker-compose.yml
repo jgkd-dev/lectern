@@ -1,5 +1,5 @@
 # lectern: `docker compose up`, then open http://localhost:8080 in Chrome.
-# Ports are bound to 127.0.0.1 only. There is no sign-in before 0.4, so do not
+# Ports are bound to 127.0.0.1 only. There is no sign-in before 0.3, so do not
 # expose these ports to a network.
 name: lectern
 

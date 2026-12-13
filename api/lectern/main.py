@@ -1,5 +1,5 @@
 """lectern API: receives audio chunks, queues them for transcription and serves
-the transcript. No auth before 0.4: bind it to 127.0.0.1 only."""
+the transcript. No auth before 0.3: bind it to 127.0.0.1 only."""
 
 from __future__ import annotations
 
