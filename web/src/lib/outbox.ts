@@ -66,6 +66,7 @@ export class Outbox {
   private running = false;
   private uploader: Uploader | null = null;
   private wake: (() => void) | null = null;
+  private retryRequested = false; // a retry asked for while no backoff was running
   private lastError: string | null = null;
   private lastSuccessAt: number | null = null;
   private writes: Promise<unknown> = Promise.resolve(); // keeps IndexedDB writes in order
@@ -209,6 +210,7 @@ export class Outbox {
       }
       this.emit();
     }
+    this.retryRequested = true;
     this.wake?.();
     this.kick();
   }
@@ -228,10 +230,10 @@ export class Outbox {
       try {
         await this.uploader(next);
         this.items.delete(keyOf(next));
-        await this.remove(next).catch(() => undefined);
         this.lastError = null;
         this.lastSuccessAt = Date.now();
         this.emit();
+        await this.remove(next).catch(() => undefined);
       } catch (err) {
         next.attempts++;
         next.lastError = err instanceof Error ? err.message : String(err);
@@ -245,10 +247,15 @@ export class Outbox {
   }
 
   private sleep(ms: number): Promise<void> {
+    if (this.retryRequested) {
+      this.retryRequested = false;
+      return Promise.resolve();
+    }
     return new Promise((resolve) => {
       const finish = () => {
         clearTimeout(t);
         this.wake = null;
+        this.retryRequested = false;
         resolve();
       };
       const t = setTimeout(finish, ms);

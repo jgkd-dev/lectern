@@ -3,6 +3,7 @@ dist/
 __pycache__/
 .pytest_cache/
 .venv/
+.claude/
 .env
 .env.*
 !.env.example

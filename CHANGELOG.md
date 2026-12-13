@@ -6,6 +6,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/).
 ### Changed
 - Scope: lectern transcribes and summarises lectures. Milestones are now 0.1 listen, 0.2 summarise (with Markdown export) and 0.3 self-host (sign-in through any OIDC provider). Module organisation and search are no longer planned.
 - Plan: added an optional, off-by-default webhook for finished summaries under "Later"
+- Security: the API refuses unknown Host headers (DNS rebinding) and cross-site writes (Origin and Sec-Fetch-Site), sends `nosniff`, and disables its API docs pages
+- Security: uploads must be WAV (other formats never reach the decoder); chunk numbers and times are bounded
+- Security: nginx sends a Content-Security-Policy, `frame-ancestors 'none'` and other headers; the API port is no longer published
+- Containers run as non-root users with a read-only root filesystem, no capabilities and `no-new-privileges`; base images pinned by digest
+- Python dependencies hash-locked with pip-compile; npm versions pinned exactly; GitHub Actions pinned to commit SHAs with `persist-credentials: false`; CI test audio pinned and checksummed
+- Dependabot weekly for npm, pip, Docker, Docker Compose and GitHub Actions
+- `.claude/` is ignored
+
+### Fixed
+- Outbox: a Retry pressed just before the backoff started was ignored, and the last error could show briefly after a successful upload
 
 ## [0.1.0] - 2026-12-13
 ### Added

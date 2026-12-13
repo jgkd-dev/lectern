@@ -64,7 +64,7 @@ def settings(tmp_path: Path) -> Settings:
 @pytest.fixture
 def client(settings: Settings, fake: FakeTranscriber):
     app = create_app(settings, fake)
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         c.worker = app.state.worker  # type: ignore[attr-defined]
         c.db = app.state.db  # type: ignore[attr-defined]
         yield c

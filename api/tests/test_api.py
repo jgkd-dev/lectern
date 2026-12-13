@@ -42,7 +42,7 @@ def test_upload_rejects_bad_input(client, session, settings):
     assert put_chunk(client, "nope", 0, 0).status_code == 404
     assert put_chunk(client, sid, 0, 0, body=b"").status_code == 422
     assert client.put(f"/api/sessions/{sid}/chunks/0", content=b"x").status_code == 422  # no params
-    big = b"\0" * (settings.max_chunk_bytes + 1)
+    big = b"RIFF\0\0\0\0WAVE" + b"\0" * settings.max_chunk_bytes
     assert put_chunk(client, sid, 1, 0, body=big).status_code == 413
     # nothing half-written is left behind
     folder = settings.audio_dir / sid
@@ -229,7 +229,7 @@ def test_worker_thread_survives_model_load_failure(tmp_path, fake):
     fake.fail_load = True
     from fastapi.testclient import TestClient
     app = create_app(settings, fake)
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         sid = c.post("/api/sessions", json={}).json()["id"]
         put_chunk(c, sid, 0, 0)
         for _ in range(50):
@@ -247,7 +247,7 @@ def test_worker_thread_processes_queue(tmp_path, fake):
     settings = Settings(data_dir=tmp_path / "d", start_worker=True)
     from fastapi.testclient import TestClient
     app = create_app(settings, fake)
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         sid = c.post("/api/sessions", json={}).json()["id"]
         for i in range(3):
             put_chunk(c, sid, i, i * 15_000)

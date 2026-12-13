@@ -12,12 +12,14 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .config import Settings
 from .db import Database
+from .security import DEFAULT_HOSTS, GuardMiddleware
 from .transcriber import Transcriber, WhisperTranscriber
 from .worker import Worker
 
@@ -27,6 +29,9 @@ log = logging.getLogger("lectern")
 # A worker that has not looped for this long is reported as stalled. One
 # chunk normally takes a few seconds; allow for a slow first model load.
 STALL_SECONDS = 120
+
+MAX_SEQ = 1_000_000  # 15 s chunks: about 170 days of audio
+MAX_START_MS = 31 * 24 * 3600 * 1000
 
 
 class SessionIn(BaseModel):
@@ -59,7 +64,9 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
         worker.stop()
         db.close()
 
-    app = FastAPI(title="lectern", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="lectern", version=__version__, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(GuardMiddleware, allowed_hosts=DEFAULT_HOSTS | set(settings.extra_hosts))
     app.state.db = db
     app.state.worker = worker
     app.state.settings = settings
@@ -147,13 +154,13 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
         return Response(status_code=204)
 
     @app.put("/api/sessions/{sid}/chunks/{seq}")
-    async def put_chunk(sid: str, seq: int, request: Request, response: Response,
-                        start_ms: int = Query(ge=0), duration_ms: int = Query(gt=0, le=600_000)) -> dict:
+    async def put_chunk(sid: str, request: Request, response: Response,
+                        seq: int = PathParam(ge=0, le=MAX_SEQ),
+                        start_ms: int = Query(ge=0, le=MAX_START_MS),
+                        duration_ms: int = Query(gt=0, le=600_000)) -> dict:
         """Store one chunk of audio. Idempotent: the browser retries until it gets
         a 2xx, and a chunk it already sent is acknowledged, not stored twice."""
         session_or_404(sid)
-        if seq < 0:
-            raise HTTPException(422, "seq must be >= 0")
         existing = db.find_chunk(sid, seq)
         if existing:
             response.status_code = 200
@@ -164,17 +171,25 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
         final = folder / f"{seq:06d}.wav"
         tmp = folder / f".{seq:06d}.{uuid.uuid4().hex}.part"
         size = 0
+        head = b""
         try:
             with open(tmp, "wb") as f:
                 async for part in request.stream():
                     size += len(part)
                     if size > settings.max_chunk_bytes:
                         raise HTTPException(413, "chunk too large")
+                    if len(head) < 12:
+                        head += part[:12 - len(head)]
+                        # Only WAV is accepted, so other formats never reach the decoder.
+                        if len(head) == 12 and not (head[:4] == b"RIFF" and head[8:12] == b"WAVE"):
+                            raise HTTPException(415, "chunks must be WAV audio")
                     f.write(part)
                 f.flush()
                 os.fsync(f.fileno())
             if size == 0:
                 raise HTTPException(422, "empty chunk")
+            if len(head) < 12:
+                raise HTTPException(415, "chunks must be WAV audio")
             os.replace(tmp, final)
         finally:
             tmp.unlink(missing_ok=True)
@@ -189,7 +204,7 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
         return _chunk_out(chunk)
 
     @app.get("/api/sessions/{sid}/chunks/{seq}/audio")
-    def chunk_audio(sid: str, seq: int) -> FileResponse:
+    def chunk_audio(sid: str, seq: int = PathParam(ge=0, le=MAX_SEQ)) -> FileResponse:
         session_or_404(sid)
         c = db.find_chunk(sid, seq)
         if not c or not c["audio_path"] or not Path(c["audio_path"]).exists():

@@ -15,14 +15,18 @@ Self-hosted lecture transcription and summaries. lectern listens to an online le
 - Downloads the transcript as `.txt`
 
 ## Quick start
-Requires Docker with Compose, and Chrome (or another Chromium browser).
+Requires Docker with Compose v2, and Chrome (or another Chromium browser).
 
 ```bash
-cp .env.example .env   # optional: change the model or ports
+git clone https://github.com/jgkd-dev/lectern.git
+cd lectern
+cp .env.example .env   # optional: change the model or port
 docker compose up
 ```
 
-Open <http://localhost:8080> in Chrome. The first start downloads the Whisper model (small.en, about 500 MB), so do it once **before** the lecture.
+Open <http://localhost:8080> in Chrome. The first start downloads the Whisper model (small.en, about 500 MB) into `./data/models`, so do it once **before** the lecture. Transcripts are stored in `./data/lectern.db`.
+
+On Linux, the API runs as uid/gid 1000 so that `./data` stays yours. If `id -u` or `id -g` prints something else, set `LECTERN_UID` and `LECTERN_GID` in `.env`.
 
 To record:
 1. Join the lecture **in Chrome**, in its own tab.
@@ -30,7 +34,7 @@ To record:
 3. Keep the lectern tab open and switch to the lecture. The lectern tab title shows `● REC`, or `⚠` when something is wrong.
 4. Press **Stop recording** at the end. If the page was reloaded or capture stopped, press **Resume capture**: the same session continues.
 
-Everything is bound to 127.0.0.1. There is no sign-in before 0.3, so do not expose the ports.
+Only the web port is published, on 127.0.0.1. The API refuses requests whose Host is not localhost (DNS rebinding) and writes from other sites (Origin checks), and only accepts WAV uploads. There is no sign-in before 0.3, so do not expose lectern to a network.
 
 ## Choosing a Whisper model
 Measured on an Intel i7-1165G7 (4 cores, 8 threads, AVX-512, no GPU) with 11 minutes of real speech (LibriVox recordings) in 15 s chunks, int8, 4 threads, beam size 1. Speed is processing time divided by audio length; lower is faster, and below 1 keeps up.
@@ -60,17 +64,20 @@ microphone (opt.)─┴─> mono PCM ──> 16 kHz ──> cut at quiet points 
 
 ## Development
 ```bash
-# API (Python 3.12)
-cd api && pip install -r requirements-dev.txt
+# API (Python 3.12); dependencies are hash-locked
+cd api && python -m venv .venv && . .venv/bin/activate
+pip install --require-hashes -r requirements-dev.txt
 python -m pytest                         # unit tests, fake transcriber
 python -m pytest -m whisper              # real model on real audio, see tests/test_whisper_real.py
 LECTERN_DATA_DIR=../data uvicorn --factory lectern.main:create_app --host 127.0.0.1
 
 # Web (Node 22)
-cd web && npm install
+cd web && npm ci
 npm run dev                              # http://127.0.0.1:5173, proxies /api to :8000
 npm test && npm run check && npm run build
 ```
+To change Python dependencies, edit `requirements.in` or `requirements-dev.in` and regenerate the lockfiles with `pip-compile` (see the top of each file). Dependabot proposes weekly updates for npm, pip, Docker images and GitHub Actions.
+
 The real-audio test needs speech files that are not stored in the repository. CI downloads a public-domain sample (`jfk.flac` from the faster-whisper repository).
 
 See [docs/TESTING-0.1.md](docs/TESTING-0.1.md) for what was tested and the checks to do yourself before a lecture.

@@ -36,6 +36,8 @@ class Settings:
     max_chunk_bytes: int = 25 * 1024 * 1024
     # Start the worker thread (tests turn this off and drive it by hand).
     start_worker: bool = True
+    # Host names the API answers to, besides localhost, 127.0.0.1 and ::1.
+    extra_hosts: tuple[str, ...] = ()
 
     @property
     def db_path(self) -> Path:
@@ -59,4 +61,5 @@ class Settings:
             whisper_prompt_context=_bool(env.get("WHISPER_PROMPT_CONTEXT"), False),
             keep_audio_default=_bool(env.get("LECTERN_KEEP_AUDIO"), False),
             max_attempts=max(1, _int(env.get("LECTERN_MAX_ATTEMPTS"), 2)),
+            extra_hosts=tuple(h.strip() for h in env.get("LECTERN_ALLOWED_HOSTS", "").split(",") if h.strip()),
         )

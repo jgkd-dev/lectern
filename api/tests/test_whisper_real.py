@@ -81,7 +81,7 @@ def run(tmp_path_factory):
     audio = np.concatenate([decode_audio(str(f), sampling_rate=16000) for f in files])
     step = int(chunk_s * 16000)
     app = create_app(settings, WhisperTranscriber(settings))
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         sid = c.post("/api/sessions", json={"title": "real audio"}).json()["id"]
         paths = []
         for seq, start in enumerate(range(0, len(audio), step)):
