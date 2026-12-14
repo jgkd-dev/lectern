@@ -40,6 +40,7 @@ This also found and fixed two bugs: a stale "Recording was interrupted" banner f
 5. **Summarising during a real recording**, where the "wait for transcription" pause applies.
 6. **Real lecture audio:** accents, technical vocabulary and Whisper errors in the transcript. The two-hour test used clean, public-domain text.
 7. **CI on GitHub:** the new llm job pulls the 9 GB Ollama image, which may be slow on GitHub's runners.
+8. **Copy for your own model: the clipboard.** The in-app test browser denies clipboard access to every page, so only the fallback ("Download the file instead") was seen. The dialog, size advice, download and prompt were checked there with no model configured.
 
 ## Check it yourself (about 40 minutes, mostly waiting)
 1. Rebuild and start with the bundled Ollama: `cp .env.example .env` (or add `COMPOSE_PROFILES=ollama`), then `docker compose up -d --build`. The header should show the Whisper model as ready, and the summary panel should show `llama3.2:3b · local, ollama:11434`.
@@ -49,3 +50,4 @@ This also found and fixed two bugs: a stale "Recording was interrupted" banner f
 5. Stop the ollama container mid-summary (`docker compose stop ollama`). The panel should show the error with **Retry**, and the transcript should be unchanged. Start it again and press **Retry**: finished sections are not redone.
 6. Optional, setup B: point `LLM_BASE_URL` at your own Ollama (see the README, using 172.17.0.1, not 0.0.0.0) and summarise again.
 7. Optional, setup C: set an OpenRouter key and model. Summarising must first show "send the transcript" naming `openrouter.ai`.
+8. Press **Copy for your own model**, then **Copy**, and paste into a chatbot or local model. The reply should use the same five headings, with timestamps that exist in the transcript.

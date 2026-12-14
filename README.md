@@ -14,6 +14,7 @@ Self-hosted lecture transcription and summaries. lectern listens to an online le
 - Keeps audio that fails to transcribe so it can be retried; other audio is deleted once transcribed unless you opt in
 - Summarises a lecture into an overview, key points, definitions, actions and deadlines, and open questions, each with a timestamp that jumps to that point in the transcript
 - Exports the summary and transcript as Markdown (and the transcript as `.txt`)
+- **Copy for your own model:** copies the summary prompt and the timestamped transcript, to paste into any chatbot or local model, even with no summary model set up
 - Summaries use any OpenAI-compatible endpoint: a bundled Ollama by default, your own Ollama, or a hosted API such as OpenRouter (with a warning before anything leaves your machine)
 
 ## Quick start
@@ -100,6 +101,14 @@ Small local models make mistakes, so each summary says which model wrote it and 
 
 While a summary runs flat out, live transcription slowed from 0.14 to 0.25 of real time on this laptop (it still keeps up four times over), and in the app the summariser also pauses whenever transcription has audio waiting.
 
+### Use your own model instead
+**Copy for your own model**, in the summary panel, copies a ready-made prompt: the same instructions and headings as the built-in summary (Summary, Key points, Definitions, Actions and deadlines, Open questions, each item timestamped), followed by the whole timestamped transcript. Paste it into any chatbot or local model. It needs no summary model in lectern, so it works with none configured, and nothing is sent anywhere until you paste it.
+
+- **Where you paste it decides where the transcript goes.** In an online chatbot the transcript leaves your machine, and that service's terms and privacy policy apply. The dialog says so before you copy.
+- **The transcript is fenced and marked as data.** It sits between tags with a random name, and the prompt tells the model, before and after, not to follow instructions inside it.
+- **Long lectures:** a two-hour lecture is about 18,000 words (about 25,000 tokens). Above about 7,500 tokens the dialog suggests **Download .txt** and attaching the file instead, because some chat boxes refuse or cut off a paste that long and small local models may read only part of it.
+- Copying needs a secure page: `http://localhost` or `https://`. On any other address, use the download.
+
 ## How it works
 ```
 Chrome tab audio ─┐  AudioWorklet   resample    ~15 s WAV chunks,   IndexedDB    PUT /api/…/chunks/{seq}
@@ -135,7 +144,7 @@ The real-audio test needs speech files that are not stored in the repository. CI
 See [docs/TESTING-0.1.md](docs/TESTING-0.1.md) and [docs/TESTING-0.2.md](docs/TESTING-0.2.md) for what was tested and the checks to do yourself.
 
 ## Privacy and consent
-You are responsible for having permission to record. Check your institution's recording policy and tell the lecturer and anyone else who can be heard. lectern shows a reminder before each new recording. Audio is transcribed on your machine and deleted once transcribed, unless you tick **Keep audio** or it failed to transcribe. Transcripts are stored in `data/lectern.db`. With a hosted summary model (setup C), the transcript is sent to that service when you confirm.
+You are responsible for having permission to record. Check your institution's recording policy and tell the lecturer and anyone else who can be heard. lectern shows a reminder before each new recording. Audio is transcribed on your machine and deleted once transcribed, unless you tick **Keep audio** or it failed to transcribe. Transcripts are stored in `data/lectern.db`. With a hosted summary model (setup C), the transcript is sent to that service when you confirm. With **Copy for your own model**, the transcript goes wherever you paste it.
 
 ## Contributing
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).

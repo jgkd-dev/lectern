@@ -2,6 +2,7 @@
   import { onDestroy } from "svelte";
   import { api, type LlmStatus, type SummaryItem, type SummaryJob } from "../api";
   import { clock } from "../format";
+  import { approxTokens, copyText, promptSize, type CopyResult } from "../handoff";
 
   interface Props {
     sessionId: string;
@@ -48,8 +49,34 @@
     latest = null;
     done = null;
     confirmOpen = false;
+    handoffOpen = false;
     void load(id);
   });
+
+  // "Copy for your own model": needs no model here, only the transcript.
+  let handoffOpen = $state(false);
+  let handoffText = $state<string | null>(null);
+  let handoffError = $state<string | null>(null);
+  let copied = $state<CopyResult | null>(null);
+  const handoffSize = $derived(handoffText ? promptSize(handoffText) : null);
+
+  async function openHandoff() {
+    handoffOpen = true;
+    handoffText = null;
+    handoffError = null;
+    copied = null;
+    const id = sessionId;
+    try {
+      const text = await api.prompt(id);
+      if (id === sessionId) handoffText = text;
+    } catch (e) {
+      handoffError = `Could not build the prompt: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  async function copyHandoff() {
+    if (handoffText) copied = await copyText(handoffText);
+  }
 
   onDestroy(() => clearTimeout(timer));
 
@@ -105,6 +132,7 @@
     {#if llm}<span class="muted small" class:hosted={llm.hosted}>{modelLabel}</span>{/if}
     <div class="actions">
       <a class="small" href={api.exportUrl(sessionId)} download>Export .md</a>
+      <button disabled={!hasTranscript} onclick={openHandoff}>Copy for your own model</button>
       {#if active}
         <button onclick={cancel}>Cancel</button>
       {:else}
@@ -179,6 +207,66 @@
       <div class="row end">
         <button onclick={() => (confirmOpen = false)}>Cancel</button>
         <button class="primary" onclick={() => start(true)}>Send and summarise</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if handoffOpen}
+  <div class="modal-back" role="presentation">
+    <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="handoff-title">
+      <h2 id="handoff-title">copy for your own model</h2>
+      <p>
+        This copies the summary instructions and the full transcript of <strong>{title}</strong>, to paste into any
+        chatbot or local model. It asks for the same sections as the built-in summary.
+      </p>
+      <p class="warn-text">
+        Where you paste it decides where the transcript goes. In an online chatbot, the transcript leaves this machine,
+        and that service's terms and privacy policy apply. A model running on your own computer keeps it local.
+      </p>
+      {#if recording}<p class="muted small">Recording is still going: this copies the transcript so far.</p>{/if}
+
+      {#if handoffError}
+        <p class="error-text small" role="alert">{handoffError}</p>
+      {:else if !handoffSize}
+        <p class="muted small">Preparing…</p>
+      {:else}
+        <p class="muted small">
+          {handoffSize.words.toLocaleString("en-GB")} words, {approxTokens(handoffSize)}.
+        </p>
+        {#if handoffSize.tooLong}
+          <p class="small">
+            This is long: some chat boxes refuse or cut off a paste this size, and a small local model may read only
+            part of it. Download the file and attach it instead, or use a model whose context window holds at least {approxTokens(
+              handoffSize,
+            )}.
+          </p>
+        {/if}
+      {/if}
+
+      {#if copied === "copied"}
+        <p class="small" role="status">Copied. Paste it into your model.</p>
+      {:else if copied}
+        <p class="error-text small" role="alert">
+          {copied === "unavailable"
+            ? "This browser only allows copying on a secure page (https or localhost)."
+            : "The browser did not allow copying."} Download the file instead.
+        </p>
+      {/if}
+
+      <div class="row end">
+        <button onclick={() => (handoffOpen = false)}>Close</button>
+        <a
+          class="button"
+          class:primary={handoffSize?.tooLong || (copied !== null && copied !== "copied")}
+          href={api.promptDownloadUrl(sessionId)}
+          download>Download .txt</a
+        >
+        <button
+          class:primary={!handoffSize?.tooLong && copied === null}
+          disabled={!handoffText}
+          onclick={copyHandoff}>Copy</button
+        >
       </div>
     </div>
   </div>

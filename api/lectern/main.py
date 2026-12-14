@@ -21,6 +21,7 @@ from . import __version__
 from .config import Settings
 from .db import Database
 from .export import to_markdown
+from .handoff import build_prompt
 from .llm import LLMClient
 from .security import DEFAULT_HOSTS, GuardMiddleware
 from .summarise import Summariser
@@ -322,6 +323,21 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
         safe = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in s["title"])[:60]
         return PlainTextResponse(text, media_type="text/markdown; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="{safe or "lecture"}.md"'})
+
+    @app.get("/api/sessions/{sid}/prompt.txt", response_class=PlainTextResponse)
+    def summary_prompt(sid: str, download: bool = False) -> PlainTextResponse:
+        """The summary prompt and fenced transcript, for the user's own model.
+        Never calls the configured model, so it works without one."""
+        s = session_or_404(sid)
+        segments = db.segments(sid)
+        if not segments:
+            raise HTTPException(422, "there is no transcript yet")
+        headers = {"Cache-Control": "no-store"}
+        if download:
+            safe = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in s["title"])[:60]
+            headers["Content-Disposition"] = f'attachment; filename="{safe or "lecture"}-prompt.txt"'
+        return PlainTextResponse(build_prompt(s, segments), media_type="text/plain; charset=utf-8",
+                                 headers=headers)
 
     return app
 

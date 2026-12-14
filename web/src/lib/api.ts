@@ -125,6 +125,20 @@ async function call<T>(path: string, init?: RequestInit, timeoutMs = 10000): Pro
   }
 }
 
+async function callText(path: string): Promise<string> {
+  const res = await fetch(path, { signal: AbortSignal.timeout(30000) });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new HttpError(res.status, `${res.status} ${detail}`);
+  }
+  return res.text();
+}
+
 const json = (method: string, body: unknown): RequestInit => ({
   method,
   headers: { "Content-Type": "application/json" },
@@ -154,6 +168,9 @@ export const api = {
     call<SummaryJob>(`/api/sessions/${id}/summaries/${jobId}/cancel`, { method: "POST" }),
   exportUrl: (id: string, opts: { summary?: boolean; transcript?: boolean } = {}) =>
     `/api/sessions/${id}/export.md?summary=${opts.summary ?? true}&transcript=${opts.transcript ?? true}`,
+  /** The summary prompt and fenced transcript, for the user's own model. */
+  prompt: (id: string) => callText(`/api/sessions/${id}/prompt.txt`),
+  promptDownloadUrl: (id: string) => `/api/sessions/${id}/prompt.txt?download=true`,
   transcriptUrl: (id: string) => `/api/sessions/${id}/transcript.txt`,
   chunkAudioUrl: (id: string, seq: number) => `/api/sessions/${id}/chunks/${seq}/audio`,
 };

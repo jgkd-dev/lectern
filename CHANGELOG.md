@@ -3,6 +3,8 @@
 Format: [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
+### Added
+- **Copy for your own model**: copies the summary prompt (the built-in summary's instructions and headings) and the fenced, timestamped transcript, to paste into any chatbot or local model. Works with no summary model configured, warns that the transcript leaves the machine if pasted into an online service, and offers a `.txt` download for transcripts too long to paste
 ### Fixed
 - Summaries failed with `TypeError: 'NoneType' object is not iterable`, and the model was not downloaded, when an endpoint's model list returned `"data": null` (as Ollama does with no models installed)
 
