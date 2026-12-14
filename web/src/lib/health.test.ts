@@ -15,6 +15,7 @@ const status = (over: Partial<ServerStatus> = {}): ServerStatus => ({
   queued_audio_ms: 0,
   speed: 0.2,
   keep_audio_default: false,
+  model_switch: { current: "small.en", target: null, state: null, error: null, progress: null },
   llm: { model: "m", endpoint: "ollama:11434", hosted: false, state: "ready", error: null, pull_progress: null },
   ...over,
 });

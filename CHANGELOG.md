@@ -7,9 +7,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/).
 - **Copy for your own model**: copies the summary prompt (the built-in summary's instructions and headings) and the fenced, timestamped transcript, to paste into any chatbot or local model. Works with no summary model configured, warns that the transcript leaves the machine if pasted into an online service, and offers a `.txt` download for transcripts too long to paste
 - CodeQL code scanning (advanced setup) for GitHub Actions, JavaScript/TypeScript and Python, on pushes, pull requests and weekly
 - `api/scripts/bench_summary.py` and a made-up two-hour lecture (`api/tests/fake_lecture.py`) to score summaries and compare models without using a real lecture
+- **Vocabulary** for each lecture: module terms (names, jargon) are given to Whisper as hotwords so it spells them right; editable mid-lecture. If Whisper copies the list into the transcript, that text is dropped
+- **Re-transcribe** a lecture whose audio was kept with a more accurate model (medium.en, large-v3-turbo). The result is a separate version you can view, download and export; the original transcript is never changed. Live transcription always goes first, and the model is downloaded in the background first
+- **Change the Whisper model in the app.** The new model is downloaded and loaded completely before it takes over between two chunks, so transcription never stops mid-lecture; the choice is remembered (`data/whisper_model.txt`)
+- `api/scripts/bench_whisper.py` compares Whisper models on accented speech (word error rate and speed) through lectern's own pipeline
 ### Changed
 - Summaries check the model's work in code (`api/lectern/checks.py`): deadlines said in passing are always listed with their due date; in-class exercises and work already handed in are not actions; introductions are hidden from the model, so no one's personal details reach a summary; only subject terms the lecturer defined are kept; questions answered straight away are dropped; every section keeps a key point, and named methods the lecturer defined are added to the key points if missing. The prompts say the same, including for **Copy for your own model**
 ### Fixed
+- Silence and background noise came out as "Thank you." (or "Thanks for watching!"). Audio with no speech is no longer sent to Whisper, and those stock phrases are dropped where little speech was heard, Whisper was unsure, or the phrase repeats itself; a clearly spoken "thank you" is kept
 - Summary timestamps could point at a nearby line rather than the one an item came from
 - Summaries failed with `TypeError: 'NoneType' object is not iterable`, and the model was not downloaded, when an endpoint's model list returned `"data": null` (as Ollama does with no models installed)
 

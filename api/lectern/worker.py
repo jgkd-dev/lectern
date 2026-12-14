@@ -9,9 +9,11 @@ import threading
 import time
 from pathlib import Path
 
+from typing import Callable
+
 from .config import Settings
 from .db import Database
-from .transcriber import Transcriber
+from .transcriber import Segment, Transcriber
 
 log = logging.getLogger("lectern.worker")
 
@@ -31,6 +33,12 @@ class Worker:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._next: Transcriber | None = None  # a model switch, taken between chunks
+        # Re-transcription: set by the app. `model_ready(name)` starts a
+        # background download and returns False until the model is on disk.
+        self.make_transcriber: Callable[[str], Transcriber] | None = None
+        self.model_ready: Callable[[str], bool] = lambda name: True
+        self._alt: Transcriber | None = None
 
     # lifecycle ----------------------------------------------------------
 
@@ -46,6 +54,16 @@ class Worker:
 
     def notify(self) -> None:
         self._wake.set()
+
+    def hand_over(self, transcriber: Transcriber) -> None:
+        """Use a new (already loaded) model from the next chunk on."""
+        self._next = transcriber
+        self._wake.set()
+
+    def _take_new_model(self) -> None:
+        if self._next is not None:
+            self.transcriber, self._next = self._next, None
+            self.model_state, self.model_error = "ready", None
 
     @property
     def alive(self) -> bool:
@@ -78,17 +96,11 @@ class Worker:
             prompt = ""
             if self.settings.whisper_prompt_context:
                 prompt = self.db.previous_text(chunk["session_id"], chunk["seq"])
+            session = self.db.get_session(chunk["session_id"]) or {}
             t0 = time.monotonic()
-            segments = self.transcriber.transcribe(path, prompt)
+            segments = self.transcriber.transcribe(path, prompt, session.get("vocabulary") or "")
             elapsed_ms = int((time.monotonic() - t0) * 1000)
-            base = chunk["start_ms"]
-            limit = chunk["duration_ms"]
-            rows = []
-            for s in segments:
-                start = base + min(int(round(s.start * 1000)), limit)
-                end = base + min(max(int(round(s.end * 1000)), int(round(s.start * 1000))), limit)
-                rows.append((start, end, s.text))
-            self.db.complete_chunk(chunk["id"], rows, elapsed_ms)
+            self.db.complete_chunk(chunk["id"], _rows(chunk, segments), elapsed_ms)
             self.last_error = None
         except Exception as exc:
             msg = f"{type(exc).__name__}: {exc}"
@@ -100,6 +112,47 @@ class Worker:
             self.current_chunk = None
         self._discard_audio(chunk["id"], chunk["session_id"], chunk["audio_path"])
         return True
+
+    def retranscribe_one(self) -> bool:
+        """Re-transcribe the next chunk of the oldest queued version. Only called
+        when no live audio is waiting, so live transcription always comes first.
+        Returns False when there was nothing to do (or the model is still
+        downloading)."""
+        job = self.db.active_version()
+        if not job:
+            self._alt = None  # free the memory of a second model
+            return False
+        chunks = self.db.chunks_with_audio(job["session_id"])
+        i = job["chunks_done"]
+        if i >= min(len(chunks), job["chunks_total"]):
+            self.db.finish_version(job["id"], "done")
+            return True
+        try:
+            model = self._model_for(job["model"])
+            if model is None:
+                return False  # downloading; live chunks still get processed meanwhile
+            chunk = chunks[i]
+            session = self.db.get_session(job["session_id"]) or {}
+            path = Path(chunk["audio_path"])
+            rows = _rows(chunk, model.transcribe(path, "", session.get("vocabulary") or "")) if path.exists() else []
+            self.db.save_version_chunk(job["id"], chunk["id"], rows)
+        except Exception as exc:
+            log.exception("re-transcription %s failed", job["id"])
+            self.db.finish_version(job["id"], "failed", f"{type(exc).__name__}: {exc}")
+        return True
+
+    def _model_for(self, name: str) -> Transcriber | None:
+        if name == getattr(self.transcriber, "name", None):
+            return self.transcriber
+        if self._alt is not None and self._alt.name == name:
+            return self._alt
+        if self.make_transcriber is None:
+            raise RuntimeError("re-transcription is not available")
+        if not self.model_ready(name):
+            return None
+        self._alt = self.make_transcriber(name)
+        self._alt.load()
+        return self._alt
 
     def _discard_audio(self, chunk_id: int, session_id: str, audio_path: str | None) -> None:
         session = self.db.get_session(session_id)
@@ -129,8 +182,9 @@ class Worker:
                     # Keep the audio queued and try again shortly.
                     self._stop.wait(MODEL_RETRY_SECONDS)
                     continue
+            self._take_new_model()
             try:
-                worked = self.process_one()
+                worked = self.process_one() or self.retranscribe_one()
             except Exception:  # database trouble: never let the thread die
                 log.exception("worker loop error")
                 worked = False
@@ -138,3 +192,14 @@ class Worker:
             if not worked:
                 self._wake.wait(1.0)
                 self._wake.clear()
+
+
+def _rows(chunk: dict, segments: list[Segment]) -> list[tuple[int, int, str]]:
+    """Segments in session time, clipped to the chunk."""
+    base, limit = chunk["start_ms"], chunk["duration_ms"]
+    rows = []
+    for s in segments:
+        start = base + min(int(round(s.start * 1000)), limit)
+        end = base + min(max(int(round(s.end * 1000)), int(round(s.start * 1000))), limit)
+        rows.append((start, end, s.text))
+    return rows

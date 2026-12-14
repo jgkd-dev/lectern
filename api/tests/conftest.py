@@ -36,14 +36,16 @@ class FakeTranscriber:
         self.fail_times = 0
         self.fail_load = False
         self.calls: list[tuple[Path, str]] = []
+        self.hotwords: list[str] = []
         self.result = [Segment(0.5, 2.0, "hello there"), Segment(2.5, 4.0, "general kenobi")]
 
     def load(self) -> None:
         if self.fail_load:
             raise RuntimeError("model download failed")
 
-    def transcribe(self, audio_path: Path, prompt: str = "") -> list[Segment]:
+    def transcribe(self, audio_path: Path, prompt: str = "", hotwords: str = "") -> list[Segment]:
         self.calls.append((audio_path, prompt))
+        self.hotwords.append(hotwords)
         if self.fail_times > 0:
             self.fail_times -= 1
             raise RuntimeError("decoder exploded")
