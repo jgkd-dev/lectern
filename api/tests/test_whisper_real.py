@@ -77,6 +77,7 @@ def run(tmp_path_factory):
         whisper_model=os.environ.get("LECTERN_TEST_MODEL", "tiny.en"),
         whisper_cpu_threads=int(os.environ.get("WHISPER_CPU_THREADS", "4")),
         start_worker=True,
+        start_summariser=False,
     )
     audio = np.concatenate([decode_audio(str(f), sampling_rate=16000) for f in files])
     step = int(chunk_s * 16000)

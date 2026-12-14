@@ -46,6 +46,33 @@ CREATE TABLE IF NOT EXISTS segments (
     text        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS segments_session ON segments(session_id, id);
+
+CREATE TABLE IF NOT EXISTS summaries (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id       TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    status           TEXT NOT NULL DEFAULT 'queued',  -- queued, running, done, failed, cancelled
+    model            TEXT NOT NULL,
+    endpoint         TEXT NOT NULL,
+    hosted           INTEGER NOT NULL DEFAULT 0,
+    upto_segment_id  INTEGER NOT NULL,
+    created_at       TEXT NOT NULL,
+    started_at       TEXT,
+    finished_at      TEXT,
+    sections_total   INTEGER,
+    sections_done    INTEGER NOT NULL DEFAULT 0,
+    phase            TEXT,
+    error            TEXT,
+    result           TEXT
+);
+CREATE INDEX IF NOT EXISTS summaries_session ON summaries(session_id, id);
+
+-- Section results keyed by a hash of prompt version, model and section text,
+-- so a retry does not redo finished sections.
+CREATE TABLE IF NOT EXISTS summary_cache (
+    key         TEXT PRIMARY KEY,
+    result      TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
 """
 
 STATUSES = ("queued", "processing", "done", "failed")
@@ -275,7 +302,84 @@ class Database:
             return None
         return sum(r["processing_ms"] for r in rows) / audio
 
+    # summaries ----------------------------------------------------------
+
+    SUMMARY_FIELDS = {"status", "phase", "sections_total", "sections_done", "error"}
+
+    def create_summary(self, sid: str, model: str, endpoint: str, hosted: bool, upto_segment_id: int) -> dict:
+        with self.tx() as c:
+            cur = c.execute(
+                """INSERT INTO summaries (session_id, model, endpoint, hosted, upto_segment_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (sid, model, endpoint, int(hosted), upto_segment_id, now_iso()))
+            jid = cur.lastrowid
+        return self.get_summary(jid)  # type: ignore[arg-type,return-value]
+
+    def get_summary(self, jid: int) -> dict | None:
+        return self._one("SELECT * FROM summaries WHERE id = ?", (jid,))
+
+    def latest_summary(self, sid: str, status: str | None = None) -> dict | None:
+        if status:
+            return self._one("SELECT * FROM summaries WHERE session_id = ? AND status = ? ORDER BY id DESC LIMIT 1",
+                             (sid, status))
+        return self._one("SELECT * FROM summaries WHERE session_id = ? ORDER BY id DESC LIMIT 1", (sid,))
+
+    def active_summary(self, sid: str) -> dict | None:
+        return self._one("""SELECT * FROM summaries WHERE session_id = ? AND status IN ('queued', 'running')
+                            ORDER BY id DESC LIMIT 1""", (sid,))
+
+    def claim_next_summary(self) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT id FROM summaries WHERE status = 'queued' ORDER BY id LIMIT 1").fetchone()
+            if not row:
+                return None
+            c.execute("UPDATE summaries SET status = 'running', started_at = ?, error = NULL WHERE id = ?",
+                      (now_iso(), row["id"]))
+        return self.get_summary(row["id"])
+
+    def update_summary(self, jid: int, finished: bool = False, **fields) -> None:
+        sets = {k: v for k, v in fields.items() if k in self.SUMMARY_FIELDS}
+        if finished:
+            sets["finished_at"] = now_iso()
+        if not sets:
+            return
+        cols = ", ".join(f"{k} = ?" for k in sets)
+        with self.tx() as c:
+            c.execute(f"UPDATE summaries SET {cols} WHERE id = ?", (*sets.values(), jid))
+
+    def finish_summary(self, jid: int, result_json: str) -> None:
+        with self.tx() as c:
+            c.execute("""UPDATE summaries SET status = 'done', result = ?, phase = NULL, error = NULL,
+                         finished_at = ? WHERE id = ?""", (result_json, now_iso(), jid))
+
+    def fail_summary(self, jid: int, error: str) -> None:
+        with self.tx() as c:
+            c.execute("""UPDATE summaries SET status = 'failed', error = ?, phase = NULL, finished_at = ?
+                         WHERE id = ?""", (error[:2000], now_iso(), jid))
+
+    def recover_summaries(self) -> int:
+        """Jobs left running by a restart start again (finished sections are cached)."""
+        with self.tx() as c:
+            return c.execute("UPDATE summaries SET status = 'queued', phase = NULL WHERE status = 'running'").rowcount
+
+    def cache_get(self, key: str) -> str | None:
+        row = self._one("SELECT result FROM summary_cache WHERE key = ?", (key,))
+        return row["result"] if row else None
+
+    def cache_put(self, key: str, result: str) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO summary_cache (key, result, created_at) VALUES (?, ?, ?)",
+                      (key, result, now_iso()))
+
     # segments -----------------------------------------------------------
+
+    def max_segment_id(self, sid: str) -> int:
+        row = self._one("SELECT COALESCE(MAX(id), 0) AS m FROM segments WHERE session_id = ?", (sid,))
+        return int(row["m"]) if row else 0
+
+    def segments_upto(self, sid: str, upto_id: int) -> list[dict]:
+        return self._all("""SELECT id, start_ms, end_ms, text FROM segments
+                            WHERE session_id = ? AND id <= ? ORDER BY start_ms, id""", (sid, upto_id))
 
     def segments(self, sid: str, after_id: int = 0) -> list[dict]:
         return self._all(

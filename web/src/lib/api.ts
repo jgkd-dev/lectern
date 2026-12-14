@@ -48,6 +48,51 @@ export interface ServerStatus {
   queued_audio_ms: number;
   speed: number | null;
   keep_audio_default: boolean;
+  llm: LlmStatus;
+}
+
+export interface LlmStatus {
+  model: string;
+  endpoint: string;
+  hosted: boolean;
+  state: "unknown" | "ready" | "missing" | "unreachable" | "pulling" | "error";
+  error: string | null;
+  pull_progress: number | null;
+}
+
+export interface SummaryItem {
+  ts_ms: number;
+  text?: string;
+  term?: string;
+  definition?: string;
+  due?: string;
+}
+
+export interface SummaryResult {
+  summary: string;
+  key_points: SummaryItem[];
+  definitions: SummaryItem[];
+  actions: SummaryItem[];
+  questions: SummaryItem[];
+  sections: { from_ms: number; to_ms: number; summary: string }[];
+  note: string | null;
+}
+
+export interface SummaryJob {
+  id: number;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  model: string;
+  endpoint: string;
+  hosted: boolean;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  sections_total: number | null;
+  sections_done: number;
+  phase: string | null;
+  error: string | null;
+  result: SummaryResult | null;
+  stale: boolean;
 }
 
 export class HttpError extends Error {
@@ -102,6 +147,13 @@ export const api = {
       { method: "PUT", headers: { "Content-Type": "audio/wav" }, body: wav },
       30000,
     ),
+  summary: (id: string) => call<{ latest: SummaryJob | null; done: SummaryJob | null }>(`/api/sessions/${id}/summary`),
+  startSummary: (id: string, confirmHosted: boolean) =>
+    call<SummaryJob>(`/api/sessions/${id}/summaries`, json("POST", { confirm_hosted: confirmHosted })),
+  cancelSummary: (id: string, jobId: number) =>
+    call<SummaryJob>(`/api/sessions/${id}/summaries/${jobId}/cancel`, { method: "POST" }),
+  exportUrl: (id: string, opts: { summary?: boolean; transcript?: boolean } = {}) =>
+    `/api/sessions/${id}/export.md?summary=${opts.summary ?? true}&transcript=${opts.transcript ?? true}`,
   transcriptUrl: (id: string) => `/api/sessions/${id}/transcript.txt`,
   chunkAudioUrl: (id: string, seq: number) => `/api/sessions/${id}/chunks/${seq}/audio`,
 };

@@ -3,6 +3,7 @@ the transcript. No auth before 0.3: bind it to 127.0.0.1 only."""
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -19,7 +20,10 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .config import Settings
 from .db import Database
+from .export import to_markdown
+from .llm import LLMClient
 from .security import DEFAULT_HOSTS, GuardMiddleware
+from .summarise import Summariser
 from .transcriber import Transcriber, WhisperTranscriber
 from .worker import Worker
 
@@ -39,6 +43,11 @@ class SessionIn(BaseModel):
     keep_audio: bool | None = None
 
 
+class SummaryIn(BaseModel):
+    # Must be true when the model is hosted elsewhere: the transcript leaves this machine.
+    confirm_hosted: bool = False
+
+
 class SessionPatch(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     keep_audio: bool | None = None
@@ -50,17 +59,28 @@ def fmt_ts(ms: int) -> str:
     return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
-def create_app(settings: Settings | None = None, transcriber: Transcriber | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, transcriber: Transcriber | None = None,
+               llm: LLMClient | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.audio_dir.mkdir(parents=True, exist_ok=True)
     db = Database(settings.db_path)
     worker = Worker(db, transcriber or WhisperTranscriber(settings), settings)
+    client = llm or LLMClient(settings)
+
+    def transcription_busy() -> bool:
+        q = db.queue_depth()
+        return q["queued"] + q["processing"] > 0
+
+    summariser = Summariser(db, client, settings, transcription_busy)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if settings.start_worker:
             worker.start()
+        if settings.start_summariser:
+            summariser.start()
         yield
+        summariser.stop()
         worker.stop()
         db.close()
 
@@ -69,6 +89,7 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
     app.add_middleware(GuardMiddleware, allowed_hosts=DEFAULT_HOSTS | set(settings.extra_hosts))
     app.state.db = db
     app.state.worker = worker
+    app.state.summariser = summariser
     app.state.settings = settings
 
     def session_or_404(sid: str) -> dict:
@@ -99,6 +120,14 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
             "queued_audio_ms": q["queued_ms"],
             "speed": db.recent_speed(),  # processing time / audio time; < 1 keeps up
             "keep_audio_default": settings.keep_audio_default,
+            "llm": {
+                "model": client.model,
+                "endpoint": client.host,
+                "hosted": client.hosted,
+                "state": summariser.llm_state,
+                "error": summariser.llm_error,
+                "pull_progress": summariser.pull_progress,
+            },
         }
 
     @app.get("/api/sessions")
@@ -233,6 +262,66 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
         return PlainTextResponse(
             "\n".join(lines) + "\n",
             headers={"Content-Disposition": f'attachment; filename="{safe or "transcript"}.txt"'})
+
+    # summaries --------------------------------------------------------------
+
+    def summary_out(job: dict | None, sid: str) -> dict | None:
+        if not job:
+            return None
+        out = {k: job[k] for k in ("id", "status", "model", "endpoint", "created_at", "started_at",
+                                   "finished_at", "sections_total", "sections_done", "phase", "error")}
+        out["hosted"] = bool(job["hosted"])
+        out["result"] = json.loads(job["result"]) if job["result"] else None
+        # Transcript added since this summary was made.
+        out["stale"] = db.max_segment_id(sid) > job["upto_segment_id"]
+        return out
+
+    @app.get("/api/sessions/{sid}/summary")
+    def get_summary(sid: str) -> dict:
+        """The latest summary job, and the latest finished one (shown while a new
+        one runs, or after a newer one failed)."""
+        session_or_404(sid)
+        latest = db.latest_summary(sid)
+        done = db.latest_summary(sid, status="done")
+        return {"latest": summary_out(latest, sid),
+                "done": summary_out(done, sid) if done and (not latest or done["id"] != latest["id"]) else None}
+
+    @app.post("/api/sessions/{sid}/summaries", status_code=202)
+    def start_summary(sid: str, body: SummaryIn) -> dict:
+        """Queue a summary of the transcript as it is now. Retrying is the same call:
+        finished sections are reused from the cache."""
+        session_or_404(sid)
+        if client.hosted and not body.confirm_hosted:
+            raise HTTPException(428, f"the transcript would be sent to {client.host}; confirm first")
+        if db.active_summary(sid):
+            raise HTTPException(409, "a summary of this lecture is already running")
+        upto = db.max_segment_id(sid)
+        if upto == 0:
+            raise HTTPException(422, "there is no transcript to summarise yet")
+        job = db.create_summary(sid, client.model, client.host, client.hosted, upto)
+        summariser.notify()
+        return summary_out(job, sid)  # type: ignore[return-value]
+
+    @app.post("/api/sessions/{sid}/summaries/{jid}/cancel")
+    def cancel_summary(sid: str, jid: int) -> dict:
+        session_or_404(sid)
+        job = db.get_summary(jid)
+        if not job or job["session_id"] != sid:
+            raise HTTPException(404, "summary not found")
+        if job["status"] == "queued":
+            db.update_summary(jid, status="cancelled", finished=True)
+        elif job["status"] == "running":
+            summariser.cancel(jid)
+        return summary_out(db.get_summary(jid), sid)  # type: ignore[return-value]
+
+    @app.get("/api/sessions/{sid}/export.md", response_class=PlainTextResponse)
+    def export_md(sid: str, summary: bool = True, transcript: bool = True) -> PlainTextResponse:
+        s = session_or_404(sid)
+        text = to_markdown(s, db.segments(sid), db.latest_summary(sid, status="done"),
+                           include_summary=summary, include_transcript=transcript)
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in s["title"])[:60]
+        return PlainTextResponse(text, media_type="text/markdown; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="{safe or "lecture"}.md"'})
 
     return app
 

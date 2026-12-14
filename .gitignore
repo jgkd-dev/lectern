@@ -9,6 +9,9 @@ __pycache__/
 !.env.example
 data/*
 !data/.gitkeep
+!data/ollama/
+data/ollama/*
+!data/ollama/.gitkeep
 *.db
 *.db-wal
 *.db-shm

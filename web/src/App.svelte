@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
-  import { api, type Segment, type ServerStatus, type Session, type SessionDetail } from "./lib/api";
+  import { api, HttpError, type Segment, type ServerStatus, type Session, type SessionDetail } from "./lib/api";
   import { Capture, CaptureError } from "./lib/capture";
   import { clock, dateTime, duration } from "./lib/format";
   import { assess, worst } from "./lib/health";
+  import Summary from "./lib/components/Summary.svelte";
   import { Outbox, type OutboxStats } from "./lib/outbox";
 
   const SOURCE_URL = import.meta.env.VITE_SOURCE_URL || "https://github.com/jgkd-dev/lectern";
-  const VERSION = "0.1.0";
+  const VERSION = "0.2.0";
   const ACTIVE_KEY = "lectern.recording"; // session id while capturing; survives a reload
   const SOUND_RMS = 0.001; // about -60 dBFS
 
@@ -273,6 +274,20 @@
     await refreshView().catch(() => undefined);
   }
 
+  // Jump from a summary timestamp to that point of the transcript.
+  let highlighted = $state<number | null>(null);
+  function jumpTo(ms: number) {
+    if (!transcriptEl || !segments.length) return;
+    let target = segments[0];
+    for (const s of segments) if (s.start_ms <= ms) target = s;
+    const el = transcriptEl.querySelector<HTMLElement>(`[data-seg="${target.id}"]`);
+    if (!el) return;
+    follow = false;
+    highlighted = target.id;
+    transcriptEl.scrollTo({ top: el.offsetTop - transcriptEl.offsetTop - 12, behavior: "smooth" });
+    el.focus({ preventScroll: true });
+  }
+
   function onScroll() {
     if (!transcriptEl) return;
     follow = transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight < 80;
@@ -300,6 +315,14 @@
     }
     await poll();
     if (status) keepAudio = status.keep_audio_default;
+    // Forget an interrupted recording whose session no longer exists on the server.
+    if (interruptedId && status && !sessions.some((x) => x.id === interruptedId)) {
+      const gone = await api.session(interruptedId).then(() => false, (e) => e instanceof HttpError && e.status === 404);
+      if (gone) {
+        localStorage.removeItem(ACTIVE_KEY);
+        interruptedId = null;
+      }
+    }
     await openSession(interruptedId ?? sessions[0]?.id ?? null);
     schedulePoll();
   });
@@ -401,6 +424,17 @@
     {/if}
 
     <div class="columns">
+      <div class="main-col">
+      {#if viewId && detail}
+        <Summary
+          sessionId={viewId}
+          title={detail.title}
+          llm={status?.llm ?? null}
+          recording={viewingLive}
+          hasTranscript={segments.length > 0}
+          onjump={jumpTo}
+        />
+      {/if}
       <section class="transcript card">
         <div class="head">
           <h2>transcript</h2>
@@ -423,7 +457,9 @@
             </p>
           {/if}
           {#each segments as s, i (s.id)}
-            <p class="line"><span class="ts mono">{clock(s.start_ms)}</span> <span>{s.text}</span></p>
+            <p class="line" class:hl={highlighted === s.id} data-seg={s.id} tabindex="-1">
+              <span class="ts mono">{clock(s.start_ms)}</span> <span>{s.text}</span>
+            </p>
             {#each gapsAfter(s, i) as g}
               <p class="gap muted small">no audio {clock(g.from_ms)}–{clock(g.to_ms)}</p>
             {/each}
@@ -438,6 +474,7 @@
           <button class="jump" onclick={() => { follow = true; transcriptEl?.scrollTo({ top: transcriptEl.scrollHeight }); }}>Jump to latest</button>
         {/if}
       </section>
+      </div>
 
       <aside class="sessions card">
         <h3>lectures</h3>
@@ -670,6 +707,19 @@
     .columns {
       grid-template-columns: 1fr;
     }
+  }
+  .main-col {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+  }
+  .line.hl {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    border-radius: 6px;
+  }
+  .line:focus {
+    outline: none;
   }
   .transcript {
     display: flex;
