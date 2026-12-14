@@ -100,7 +100,11 @@ class LLMClient:
             out = self._request(f"{self.base_url}/models", timeout=10)
         except LLMError as e:
             return "unreachable", f"{e}. {self.hint()}".strip()
-        ids = {m.get("id") for m in out.get("data", []) if isinstance(m, dict)}
+        # Some servers send "data": null (or no list at all) when nothing is installed.
+        models = out.get("data") if isinstance(out, dict) else None
+        if not isinstance(models, list):
+            models = []
+        ids = {m.get("id") for m in models if isinstance(m, dict)}
         if ids and self.model not in ids and f"{self.model}:latest" not in ids:
             return "missing", f"model {self.model} is not available at {self.host}"
         if not ids and not self.hosted:

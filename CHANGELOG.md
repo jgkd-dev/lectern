@@ -3,6 +3,8 @@
 Format: [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
+### Fixed
+- Summaries failed with `TypeError: 'NoneType' object is not iterable`, and the model was not downloaded, when an endpoint's model list returned `"data": null` (as Ollama does with no models installed)
 
 ## [0.2.0] - 2026-12-14
 ### Added

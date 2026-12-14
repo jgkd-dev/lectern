@@ -390,6 +390,36 @@ def test_unreachable_endpoint_explains_the_fix(monkeypatch):
         assert state == "unreachable" and expect in error, error
 
 
+@pytest.mark.parametrize("reply", [{"data": None}, {"object": "list"}, {"data": {}}, None, []])
+def test_malformed_model_list_counts_as_no_models(monkeypatch, reply):
+    from lectern.llm import LLMClient
+
+    client = LLMClient(Settings(llm_base_url="http://ollama:11434/v1"))
+    monkeypatch.setattr(client, "_request", lambda url, body=None, timeout=30: reply)
+    state, error = client.check()
+    assert state == "missing" and "no models" in error
+
+
+def test_null_model_list_still_downloads_the_model(monkeypatch):
+    from lectern.llm import LLMClient
+    from lectern.summarise import Summariser
+
+    settings = Settings(llm_base_url="http://ollama:11434/v1", llm_model="llama3.2:3b")
+    client = LLMClient(settings)
+    pulled = []
+
+    def fake(url, body=None, timeout=30):
+        if url.endswith("/api/version"):
+            return {"version": "0.34.4"}
+        return {"data": [{"id": "llama3.2:3b"}]} if pulled else {"data": None}
+
+    monkeypatch.setattr(client, "_request", fake)
+    monkeypatch.setattr(client, "pull", lambda on_progress=None: pulled.append(True))
+    summariser = Summariser(None, client, settings)
+    assert summariser.refresh_llm() is True
+    assert pulled and summariser.llm_state == "ready"
+
+
 def test_key_points_are_topped_up_when_the_merge_picks_too_few(setup):
     client, app, llm, db, sid = setup()
     real = llm.chat
