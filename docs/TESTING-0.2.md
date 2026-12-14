@@ -32,17 +32,17 @@ This also found and fixed two bugs: a stale "Recording was interrupted" banner f
 - The ollama service runs as uid 1000 with a read-only root, no capabilities, a quarter CPU share and no published port, and reuses `./data/ollama`.
 - A container on a Compose network reached a server on the host at `172.17.0.1` through `host.docker.internal` (setup B on Linux).
 
-## Not tested: please check these yourself
-1. **Your running stack with 0.2.** It wasn't rebuilt or restarted, as you asked.
-2. **Setup B against your own Ollama.** I did not change your Ollama's settings, so I only tested the route with a stand-in server on 172.17.0.1.
-3. **Setup C with OpenRouter or any hosted API.** I had no key, and the transcript would leave the machine. The consent flow was tested by forcing `LLM_HOSTED=true` on a local model.
+## Not tested yet
+1. **An existing install upgraded from 0.1.** The tests used fresh containers and databases; upgrading a running 0.1 stack in place was not tried.
+2. **Setup B against a real host Ollama.** The route from the container to 172.17.0.1 was tested with a stand-in server only.
+3. **Setup C with OpenRouter or any hosted API.** No key was used, so no transcript left the machine. The consent flow was tested by forcing `LLM_HOSTED=true` on a local model.
 4. **The automatic model download inside Compose** (`LLM_AUTO_PULL`). The models were already in `./data/ollama`; the pull code is covered by unit tests only.
 5. **Summarising during a real recording**, where the "wait for transcription" pause applies.
 6. **Real lecture audio:** accents, technical vocabulary and Whisper errors in the transcript. The two-hour test used clean, public-domain text.
 7. **CI on GitHub:** the new llm job pulls the 9 GB Ollama image, which may be slow on GitHub's runners.
-8. **Copy for your own model: the clipboard.** The in-app test browser denies clipboard access to every page, so only the fallback ("Download the file instead") was seen. The dialog, size advice, download and prompt were checked there with no model configured.
+8. **Copy for your own model: the clipboard.** The test browser denies clipboard access to every page, so only the fallback ("Download the file instead") was seen. The dialog, size advice, download and prompt were checked there with no model configured.
 
-## Check it yourself (about 40 minutes, mostly waiting)
+## Manual check (about 40 minutes, mostly waiting)
 1. Rebuild and start with the bundled Ollama: `cp .env.example .env` (or add `COMPOSE_PROFILES=ollama`), then `docker compose up -d --build`. The header should show the Whisper model as ready, and the summary panel should show `llama3.2:3b · local, ollama:11434`.
 2. Open a saved lecture and press **Summarise**. A 10-minute lecture takes about 2 minutes. Click a few timestamps: each should jump to the right line.
 3. Press **Export .md** and open the file.
