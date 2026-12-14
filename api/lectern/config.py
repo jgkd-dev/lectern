@@ -38,6 +38,22 @@ class Settings:
     start_worker: bool = True
     # Host names the API answers to, besides localhost, 127.0.0.1 and ::1.
     extra_hosts: tuple[str, ...] = ()
+    # Summaries: any OpenAI-compatible endpoint. Default: the bundled Ollama.
+    llm_base_url: str = "http://ollama:11434/v1"
+    llm_model: str = "llama3.2:3b"
+    llm_api_key: str = ""
+    # None: decide from the URL (localhost, private addresses and "ollama" are local).
+    llm_hosted: bool | None = None
+    # Download the model on first use when the endpoint is Ollama.
+    llm_auto_pull: bool = True
+    # Words per section (about 10 minutes of speech). Keep well inside the model's context.
+    llm_section_words: int = 1500
+    llm_timeout_s: int = 900
+    llm_temperature: float = 0.2
+    # Wait for live transcription to catch up before each request to the model.
+    llm_yield_to_transcription: bool = True
+    # Start the summariser thread.
+    start_summariser: bool = True
 
     @property
     def db_path(self) -> Path:
@@ -62,4 +78,12 @@ class Settings:
             keep_audio_default=_bool(env.get("LECTERN_KEEP_AUDIO"), False),
             max_attempts=max(1, _int(env.get("LECTERN_MAX_ATTEMPTS"), 2)),
             extra_hosts=tuple(h.strip() for h in env.get("LECTERN_ALLOWED_HOSTS", "").split(",") if h.strip()),
+            llm_base_url=(env.get("LLM_BASE_URL", "").strip() or cls.llm_base_url).rstrip("/"),
+            llm_model=env.get("LLM_MODEL", "").strip() or cls.llm_model,
+            llm_api_key=env.get("LLM_API_KEY", "").strip(),
+            llm_hosted=None if env.get("LLM_HOSTED", "").strip() in ("", "auto")
+            else _bool(env.get("LLM_HOSTED"), False),
+            llm_auto_pull=_bool(env.get("LLM_AUTO_PULL"), True),
+            llm_section_words=max(200, _int(env.get("LLM_SECTION_WORDS"), 1500)),
+            llm_timeout_s=max(30, _int(env.get("LLM_TIMEOUT_S"), 900)),
         )

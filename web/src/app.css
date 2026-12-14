@@ -62,8 +62,11 @@ h3::after {
   color: var(--accent);
 }
 
-button {
+button,
+a.button {
   font: inherit;
+  display: inline-block;
+  text-decoration: none;
   font-weight: 700;
   border-radius: var(--radius);
   border: 1px solid var(--border);
@@ -73,7 +76,8 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+a.button:hover {
   border-color: var(--fg-muted);
 }
 
@@ -82,7 +86,8 @@ button:disabled {
   cursor: not-allowed;
 }
 
-button.primary {
+button.primary,
+a.button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #06241a;

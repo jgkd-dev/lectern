@@ -225,7 +225,7 @@ def test_crash_between_commit_and_delete_cleans_audio(settings, fake):
 
 
 def test_worker_thread_survives_model_load_failure(tmp_path, fake):
-    settings = Settings(data_dir=tmp_path / "d", start_worker=True)
+    settings = Settings(data_dir=tmp_path / "d", start_worker=True, start_summariser=False)
     fake.fail_load = True
     from fastapi.testclient import TestClient
     app = create_app(settings, fake)
@@ -244,7 +244,7 @@ def test_worker_thread_survives_model_load_failure(tmp_path, fake):
 
 
 def test_worker_thread_processes_queue(tmp_path, fake):
-    settings = Settings(data_dir=tmp_path / "d", start_worker=True)
+    settings = Settings(data_dir=tmp_path / "d", start_worker=True, start_summariser=False)
     from fastapi.testclient import TestClient
     app = create_app(settings, fake)
     with TestClient(app, base_url="http://localhost") as c:

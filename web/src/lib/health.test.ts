@@ -15,6 +15,7 @@ const status = (over: Partial<ServerStatus> = {}): ServerStatus => ({
   queued_audio_ms: 0,
   speed: 0.2,
   keep_audio_default: false,
+  llm: { model: "m", endpoint: "ollama:11434", hosted: false, state: "ready", error: null, pull_progress: null },
   ...over,
 });
 const base = (over: Partial<HealthInput> = {}): HealthInput => ({

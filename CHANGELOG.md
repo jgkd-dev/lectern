@@ -3,6 +3,34 @@
 Format: [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
+### Added
+- **Copy for your own model**: copies the summary prompt (the built-in summary's instructions and headings) and the fenced, timestamped transcript, to paste into any chatbot or local model. Works with no summary model configured, warns that the transcript leaves the machine if pasted into an online service, and offers a `.txt` download for transcripts too long to paste
+- CodeQL code scanning (advanced setup) for GitHub Actions, JavaScript/TypeScript and Python, on pushes, pull requests and weekly
+### Fixed
+- Summaries failed with `TypeError: 'NoneType' object is not iterable`, and the model was not downloaded, when an endpoint's model list returned `"data": null` (as Ollama does with no models installed)
+
+## [0.2.0] - 2026-12-14
+### Added
+- Summaries: one button summarises a lecture into an overview, key points, definitions, actions and deadlines, and open questions, each timestamped and linked to the transcript
+- Long transcripts are summarised in sections of about ten minutes, then merged; a two-hour lecture was tested end to end
+- Any OpenAI-compatible endpoint, set in `.env`: a bundled Ollama (Compose profile `ollama`), your own Ollama, or a hosted API such as OpenRouter
+- The summary model is downloaded automatically on first start when the endpoint is Ollama
+- Markdown export of the summary and transcript, with transcript and model text escaped
+- Hosted endpoints need confirmation: the UI names the endpoint before a transcript is sent, and the API refuses without it
+- Summaries never touch the transcript; a failed summary keeps its error, and **Retry** reuses the sections already done
+- Transcript text is fenced with a random marker and treated as data; replies are parsed as JSON and timestamps checked against the transcript
+- Live transcription comes first: the summariser waits while audio is queued, and the bundled Ollama runs with a quarter CPU share
+- Checks on the model's output: open questions are kept only if the lecture asked something like them, text copied from the reply template is dropped, and key points are topped up so a long lecture stays covered
+- Bundled Ollama is optional (Compose profile `ollama`, on in `.env.example`); `host.docker.internal` reaches your own Ollama, and the error message says which fix applies when the model cannot be reached
+- Default summary model `llama3.2:3b`, chosen by benchmark on a two-hour lecture (README)
+- Tests: summariser with a fake model (including a two-hour transcript, failures, retries and injection), and a real model in CI
+
+### Fixed
+- Cap model replies at 800 tokens: a small model looping on its own output could otherwise run for up to 15 minutes
+- A "Recording was interrupted" banner stayed for a session that no longer exists on the server
+- Markdown export escapes only what changes Markdown (titles no longer show `\(` and `\)`)
+
+## [0.1.1] - 2026-12-13
 ### Changed
 - Scope: lectern transcribes and summarises lectures. Milestones are now 0.1 listen, 0.2 summarise (with Markdown export) and 0.3 self-host (sign-in through any OIDC provider). Module organisation and search are no longer planned.
 - Plan: added an optional, off-by-default webhook for finished summaries under "Later"

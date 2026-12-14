@@ -57,7 +57,7 @@ def fake() -> FakeTranscriber:
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return Settings(data_dir=tmp_path / "data", start_worker=False, max_attempts=2,
+    return Settings(data_dir=tmp_path / "data", start_worker=False, start_summariser=False, max_attempts=2,
                     whisper_prompt_context=True)
 
 

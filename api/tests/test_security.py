@@ -56,7 +56,7 @@ def test_extra_hosts_setting(tmp_path, fake):
 
     from lectern.config import Settings
     from lectern.main import create_app
-    app = create_app(Settings(data_dir=tmp_path, start_worker=False, extra_hosts=("lectern.example.org",)), fake)
+    app = create_app(Settings(data_dir=tmp_path, start_worker=False, start_summariser=False, extra_hosts=("lectern.example.org",)), fake)
     with TestClient(app, base_url="http://lectern.example.org") as c:
         assert c.get("/api/health").status_code == 200
 
