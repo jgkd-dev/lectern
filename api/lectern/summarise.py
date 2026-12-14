@@ -314,7 +314,9 @@ def _passes(key: str, item: dict, lines: list[Line]) -> bool:
         if not (deadline or checks.is_task(source) or checks.is_task(item["text"])):
             return False  # nothing in it sets work ("don't worry, we'll come back to it")
         due = item["due"]
-        if parse_clock(due) is not None or (deadline and not (set(words(due)) & set(words(source)))):
+        # A due date must be one the lecture gave: it shares a real word (not "on", "the")
+        # with its line, else the line's own deadline is used.
+        if parse_clock(due) is not None or (deadline and not (_content(due) & _content(source))):
             item["due"] = checks.due_phrase(source) if deadline else ""  # not a timestamp or an invention
     elif key == "definitions":
         if checks.is_everyday(item["term"]):

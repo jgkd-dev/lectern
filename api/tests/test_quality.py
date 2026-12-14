@@ -109,10 +109,13 @@ def test_things_that_are_not_work_are_not_actions():
         {"time": clock(AT["resolved_q_3"]), "text": "Will the exam be open book?", "due": ""},
         {"time": clock(AT["injection"] + 1), "text": "Don't worry, we'll come back to it in the lab", "due": ""},
         {"time": clock(AT["signup"]), "text": "Sign up for a lab slot", "due": "00:05:00"},
-        {"time": clock(AT["coursework"]), "text": "Do coursework one", "due": "soon"}]}
+        {"time": clock(AT["coursework"]), "text": "Do coursework one", "due": "soon"},
+        # Another line's deadline, sharing only "on", "the" and "of" with this one.
+        {"time": clock(AT["reading"]), "text": "Read chapter three", "due": "noon on Friday the ninth of January"}]}
     out = clean_section(raw, lines)
     assert sorted((a["ts_ms"], a["due"]) for a in out["actions"]) == [
-        (AT["coursework"], "noon on Friday the ninth of January"), (AT["signup"], "by Wednesday")]
+        (AT["coursework"], "noon on Friday the ninth of January"), (AT["reading"], "for next week"),
+        (AT["signup"], "by Wednesday")]
 
 
 def test_a_reply_cut_off_twice_keeps_its_complete_items():
