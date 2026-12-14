@@ -66,6 +66,31 @@ CREATE TABLE IF NOT EXISTS summaries (
 );
 CREATE INDEX IF NOT EXISTS summaries_session ON summaries(session_id, id);
 
+-- Re-transcriptions of kept audio with another model. The original transcript
+-- (segments) is never changed; each version has its own segments.
+CREATE TABLE IF NOT EXISTS versions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    model         TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'queued',  -- queued, running, done, failed, cancelled
+    created_at    TEXT NOT NULL,
+    finished_at   TEXT,
+    chunks_total  INTEGER NOT NULL DEFAULT 0,
+    chunks_done   INTEGER NOT NULL DEFAULT 0,  -- chunks with audio, in seq order
+    error         TEXT
+);
+CREATE INDEX IF NOT EXISTS versions_session ON versions(session_id, id);
+
+CREATE TABLE IF NOT EXISTS version_segments (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id  INTEGER NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+    chunk_id    INTEGER NOT NULL,
+    start_ms    INTEGER NOT NULL,
+    end_ms      INTEGER NOT NULL,
+    text        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS version_segments_version ON version_segments(version_id, start_ms);
+
 -- Section results keyed by a hash of prompt version, model and section text,
 -- so a retry does not redo finished sections.
 CREATE TABLE IF NOT EXISTS summary_cache (
@@ -93,6 +118,13 @@ class Database:
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Columns added after a release, for databases made by an older version."""
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(sessions)").fetchall()}
+        if "vocabulary" not in cols:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN vocabulary TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         with self._lock:
@@ -121,12 +153,13 @@ class Database:
 
     # sessions -----------------------------------------------------------
 
-    def create_session(self, title: str, keep_audio: bool, created_at: str | None = None) -> dict:
+    def create_session(self, title: str, keep_audio: bool, created_at: str | None = None,
+                       vocabulary: str = "") -> dict:
         sid = str(uuid.uuid4())
         with self.tx() as c:
             c.execute(
-                "INSERT INTO sessions (id, title, created_at, keep_audio) VALUES (?, ?, ?, ?)",
-                (sid, title, created_at or now_iso(), int(keep_audio)),
+                "INSERT INTO sessions (id, title, created_at, keep_audio, vocabulary) VALUES (?, ?, ?, ?, ?)",
+                (sid, title, created_at or now_iso(), int(keep_audio), vocabulary),
             )
         return self.get_session(sid)  # type: ignore[return-value]
 
@@ -152,11 +185,13 @@ class Database:
             r["keep_audio"] = bool(r["keep_audio"])
         return rows
 
-    def update_session(self, sid: str, *, title: str | None = None,
-                       keep_audio: bool | None = None, ended: bool | None = None) -> dict | None:
+    def update_session(self, sid: str, *, title: str | None = None, keep_audio: bool | None = None,
+                       ended: bool | None = None, vocabulary: str | None = None) -> dict | None:
         with self.tx() as c:
             if title is not None:
                 c.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, sid))
+            if vocabulary is not None:
+                c.execute("UPDATE sessions SET vocabulary = ? WHERE id = ?", (vocabulary, sid))
             if keep_audio is not None:
                 c.execute("UPDATE sessions SET keep_audio = ? WHERE id = ?", (int(keep_audio), sid))
             if ended is True:
@@ -386,3 +421,49 @@ class Database:
             """SELECT id, chunk_id, start_ms, end_ms, text FROM segments
                WHERE session_id = ? AND id > ? ORDER BY start_ms, id""",
             (sid, after_id))
+
+    # versions (re-transcriptions) ----------------------------------------
+
+    def chunks_with_audio(self, sid: str) -> list[dict]:
+        return self._all("""SELECT * FROM chunks WHERE session_id = ? AND audio_path IS NOT NULL
+                            ORDER BY seq""", (sid,))
+
+    def create_version(self, sid: str, model: str, chunks_total: int) -> dict:
+        with self.tx() as c:
+            cur = c.execute("""INSERT INTO versions (session_id, model, created_at, chunks_total)
+                               VALUES (?, ?, ?, ?)""", (sid, model, now_iso(), chunks_total))
+            vid = cur.lastrowid
+        return self.get_version(vid)  # type: ignore[arg-type,return-value]
+
+    def get_version(self, vid: int) -> dict | None:
+        return self._one("SELECT * FROM versions WHERE id = ?", (vid,))
+
+    def list_versions(self, sid: str) -> list[dict]:
+        return self._all("SELECT * FROM versions WHERE session_id = ? ORDER BY id", (sid,))
+
+    def active_version(self, sid: str | None = None) -> dict | None:
+        """The oldest queued or running version (of one session, or of any)."""
+        sql = "SELECT * FROM versions WHERE status IN ('queued', 'running')"
+        args: tuple = ()
+        if sid is not None:
+            sql += " AND session_id = ?"
+            args = (sid,)
+        return self._one(sql + " ORDER BY id LIMIT 1", args)
+
+    def save_version_chunk(self, vid: int, chunk_id: int, segments: list[tuple[int, int, str]]) -> None:
+        """Store one chunk's text and count it done, in one transaction."""
+        with self.tx() as c:
+            c.execute("DELETE FROM version_segments WHERE version_id = ? AND chunk_id = ?", (vid, chunk_id))
+            c.executemany("""INSERT INTO version_segments (version_id, chunk_id, start_ms, end_ms, text)
+                             VALUES (?, ?, ?, ?, ?)""", [(vid, chunk_id, a, b, t) for a, b, t in segments])
+            c.execute("UPDATE versions SET chunks_done = chunks_done + 1, status = 'running' WHERE id = ?",
+                      (vid,))
+
+    def finish_version(self, vid: int, status: str, error: str | None = None) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE versions SET status = ?, error = ?, finished_at = ? WHERE id = ?",
+                      (status, error[:2000] if error else None, now_iso(), vid))
+
+    def version_segments(self, vid: int) -> list[dict]:
+        return self._all("""SELECT id, chunk_id, start_ms, end_ms, text FROM version_segments
+                            WHERE version_id = ? ORDER BY start_ms, id""", (vid,))

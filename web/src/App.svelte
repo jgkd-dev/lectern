@@ -4,7 +4,9 @@
   import { Capture, CaptureError } from "./lib/capture";
   import { clock, dateTime, duration } from "./lib/format";
   import { assess, worst } from "./lib/health";
+  import ModelPicker from "./lib/components/ModelPicker.svelte";
   import Summary from "./lib/components/Summary.svelte";
+  import TranscriptTools from "./lib/components/TranscriptTools.svelte";
   import { Outbox, type OutboxStats } from "./lib/outbox";
 
   const SOURCE_URL = import.meta.env.VITE_SOURCE_URL || "https://github.com/jgkd-dev/lectern";
@@ -41,6 +43,11 @@
   let useMic = $state(false);
   let keepAudio = $state(false);
   let title = $state("");
+  let vocabulary = $state("");
+  // A re-transcribed version of the open lecture, instead of the original.
+  let version = $state<number | null>(null);
+  let versionSegments = $state<Segment[]>([]);
+  const shown = $derived(version === null ? segments : versionSegments);
   let consentOpen = $state(false);
   let consentTicked = $state(false);
 
@@ -129,10 +136,18 @@
     }, delay);
   }
 
+  async function showVersion(id: number | null) {
+    if (!viewId) return;
+    versionSegments = id === null ? [] : await api.versionSegments(viewId, id).catch(() => []);
+    version = id;
+  }
+
   async function openSession(id: string | null) {
     viewId = id;
     detail = null;
     segments = [];
+    version = null;
+    versionSegments = [];
     lastSegId = 0;
     follow = true;
     if (id) await refreshView().catch(() => undefined);
@@ -185,7 +200,7 @@
         },
       );
       const runStartedAt = Date.now();
-      session = existingId ? await api.session(existingId) : await api.createSession(title.trim(), keepAudio);
+      session = existingId ? await api.session(existingId) : await api.createSession(title.trim(), keepAudio, vocabulary);
       if (!existingId) title = "";
       const id = session.id;
 
@@ -334,7 +349,7 @@
   });
 
   const gapsAfter = (seg: Segment, i: number) =>
-    (detail?.gaps ?? []).filter((g) => g.from_ms >= seg.start_ms && (i + 1 >= segments.length || g.to_ms <= segments[i + 1].start_ms + 1));
+    (detail?.gaps ?? []).filter((g) => g.from_ms >= seg.start_ms && (i + 1 >= shown.length || g.to_ms <= shown[i + 1].start_ms + 1));
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} />
@@ -354,6 +369,7 @@
       {#if status && lastServerOkAt && now - lastServerOkAt < 8000}
         <span class="ok-dot"></span> {status.model} · {status.model_state}
         {#if status.speed !== null}<span class="muted"> · {status.speed.toFixed(2)}× rt</span>{/if}
+        · <ModelPicker current={status.model} switching={status.model_switch} />
       {:else}
         <span class="bad-dot"></span> server offline
       {/if}
@@ -395,9 +411,21 @@
           <input type="text" placeholder="Lecture title (optional)" bind:value={title} maxlength="200" />
           <button class="primary" disabled={starting} onclick={askToStart}>{starting ? "Starting…" : "Start recording"}</button>
         </div>
+        <div class="row">
+          <input
+            type="text"
+            placeholder="Module terms (optional), e.g. Vigenère cipher, Kasiski examination"
+            bind:value={vocabulary}
+            maxlength="2000"
+            aria-label="Module vocabulary"
+          />
+        </div>
         <div class="row options">
           <label><input type="checkbox" bind:checked={useMic} /> Include my microphone</label>
-          <label><input type="checkbox" bind:checked={keepAudio} /> Keep audio after transcription</label>
+          <label
+            title="About 115 MB per hour, in your data folder. Lets you re-transcribe the lecture later with a more accurate model."
+            ><input type="checkbox" bind:checked={keepAudio} /> Keep audio (to re-transcribe later)</label
+          >
         </div>
         <p class="muted small">
           Join the lecture <strong>in Chrome</strong>, then pick that tab and tick <em>“Also share tab audio”</em>.
@@ -445,18 +473,27 @@
                 · {duration(Math.max(0, now - recordingStartedAt - detail.transcribed_until_ms))} behind live
               {/if}
             </span>
-            <a class="small" href={api.transcriptUrl(detail.id)} download>Download .txt</a>
+            <a class="small" href={api.transcriptUrl(detail.id, version)} download>Download .txt</a>
           {/if}
         </div>
+        {#if detail && status}
+          <TranscriptTools
+            {detail}
+            currentModel={status.model}
+            {version}
+            onversion={showVersion}
+            onvocabulary={(v) => detail && (detail.vocabulary = v)}
+          />
+        {/if}
         <div class="lines" bind:this={transcriptEl} onscroll={onScroll} aria-live="off">
           {#if !viewId}
             <p class="muted">Start a recording, or open a saved lecture.</p>
-          {:else if segments.length === 0}
+          {:else if shown.length === 0}
             <p class="muted">
               {#if recording}Listening… the first lines appear about 15–20 s after speech starts.{:else}No transcript yet.{/if}
             </p>
           {/if}
-          {#each segments as s, i (s.id)}
+          {#each shown as s, i (s.id)}
             <p class="line" class:hl={highlighted === s.id} data-seg={s.id} tabindex="-1">
               <span class="ts mono">{clock(s.start_ms)}</span> <span>{s.text}</span>
             </p>

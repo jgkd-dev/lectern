@@ -21,9 +21,10 @@ class LLMError(Exception):
     """The endpoint failed or returned something unusable. `retryable` is False for
     errors a retry will not fix (bad key, unknown model)."""
 
-    def __init__(self, message: str, retryable: bool = True):
+    def __init__(self, message: str, retryable: bool = True, partial: str | None = None):
         super().__init__(message)
         self.retryable = retryable
+        self.partial = partial  # what the model wrote before it was cut off
 
 
 def is_hosted(base_url: str) -> bool:
@@ -89,7 +90,8 @@ class LLMClient:
         except (KeyError, IndexError, TypeError):
             raise LLMError(f"unexpected response from {self.host}: {str(out)[:200]}") from None
         if choice.get("finish_reason") == "length":
-            raise LLMError(f"the reply was cut off at {max_tokens} tokens (the model may have looped)")
+            raise LLMError(f"the reply was cut off at {max_tokens} tokens (the model may have looped)",
+                           partial=content if isinstance(content, str) else None)
         if not isinstance(content, str) or not content.strip():
             raise LLMError("the model returned an empty reply")
         return content

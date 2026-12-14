@@ -191,7 +191,8 @@ def test_two_hour_transcript_is_summarised_in_sections_then_merged(setup):
     assert result["sections"][-1]["to_ms"] == 7_190_000
     terms = {d["term"] for d in result["definitions"]}
     assert "enzyme5" in terms and len(terms) == 8
-    assert result["actions"][0]["ts_ms"] == 3_000_000 and result["actions"][0]["due"] == "Friday"
+    # The fake model says "Friday"; the lecture said "before the next lecture", which wins.
+    assert result["actions"][0]["ts_ms"] == 3_000_000 and result["actions"][0]["due"] == "before the next lecture"
     assert result["questions"][0]["ts_ms"] == 4_500_000
     for k in ("key_points", "definitions", "actions", "questions"):
         assert all(0 <= i["ts_ms"] <= 7_190_000 for i in result[k])
@@ -343,7 +344,7 @@ def test_markdown_export(setup):
     for heading in ("# Two hour lecture", "## Summary", "### Key points", "### Definitions",
                     "### Actions and deadlines", "### Open questions", "## Transcript"):
         assert heading in text
-    assert "- `00:50:00` For homework, read chapter four before the next lecture. (due: Friday)" in text
+    assert "- `00:50:00` For homework, read chapter four before the next lecture. (due: before the next lecture)" in text
     assert "`01:59:50` " in text
     only = client.get(f"/api/sessions/{sid}/export.md", params={"summary": "false"}).text
     assert "## Summary" not in only and "## Transcript" in only

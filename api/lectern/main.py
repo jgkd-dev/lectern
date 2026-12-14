@@ -23,9 +23,11 @@ from .db import Database
 from .export import to_markdown
 from .handoff import build_prompt
 from .llm import LLMClient
+from .models import NAMES as MODEL_NAMES
+from .models import ModelManager, saved_choice
 from .security import DEFAULT_HOSTS, GuardMiddleware
 from .summarise import Summariser
-from .transcriber import Transcriber, WhisperTranscriber
+from .transcriber import Transcriber, WhisperTranscriber, vocabulary_terms
 from .worker import Worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -42,6 +44,24 @@ MAX_START_MS = 31 * 24 * 3600 * 1000
 class SessionIn(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     keep_audio: bool | None = None
+    # Module terms, comma- or line-separated: a hint to Whisper.
+    vocabulary: str | None = Field(default=None, max_length=2000)
+
+
+class ModelIn(BaseModel):
+    name: str = Field(max_length=100)
+
+
+class VersionIn(BaseModel):
+    model: str = Field(max_length=100)
+
+
+def clean_vocabulary(text: str | None) -> str | None:
+    """'a, b\nc' -> 'a, b, c': at most 100 terms of at most 60 characters."""
+    if text is None:
+        return None
+    terms = ["".join(ch for ch in t if ch.isprintable())[:60].strip() for t in vocabulary_terms(text)]
+    return ", ".join(t for t in terms if t)
 
 
 class SummaryIn(BaseModel):
@@ -53,6 +73,7 @@ class SessionPatch(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     keep_audio: bool | None = None
     ended: bool | None = None
+    vocabulary: str | None = Field(default=None, max_length=2000)
 
 
 def fmt_ts(ms: int) -> str:
@@ -65,8 +86,14 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
     settings = settings or Settings.from_env()
     settings.audio_dir.mkdir(parents=True, exist_ok=True)
     db = Database(settings.db_path)
-    worker = Worker(db, transcriber or WhisperTranscriber(settings), settings)
+    model_name = saved_choice(settings.data_dir, settings.whisper_model)
+    worker = Worker(db, transcriber or WhisperTranscriber(settings, model_name), settings)
     client = llm or LLMClient(settings)
+    # Switching models: download fully, load, then hand over between chunks.
+    models = ModelManager(settings.data_dir, getattr(worker.transcriber, "name", model_name),
+                          hand_over=worker.hand_over, make=lambda name: WhisperTranscriber(settings, name))
+    worker.make_transcriber = lambda name: WhisperTranscriber(settings, name)
+    worker.model_ready = lambda name: models.ready(name)
 
     def transcription_busy() -> bool:
         q = db.queue_depth()
@@ -91,6 +118,7 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
     app.state.db = db
     app.state.worker = worker
     app.state.summariser = summariser
+    app.state.models = models
     app.state.settings = settings
 
     def session_or_404(sid: str) -> dict:
@@ -110,7 +138,8 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
             not worker.alive or time.time() - worker.heartbeat > STALL_SECONDS)
         return {
             "version": __version__,
-            "model": settings.whisper_model,
+            "model": worker.transcriber.name,
+            "model_switch": models.status(),
             "model_state": worker.model_state,
             "model_error": worker.model_error,
             "worker_alive": worker.alive,
@@ -139,7 +168,7 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
     def create_session(body: SessionIn) -> dict:
         title = (body.title or "").strip() or "Lecture " + datetime.now().strftime("%d %b %Y %H:%M")
         keep = settings.keep_audio_default if body.keep_audio is None else body.keep_audio
-        return db.create_session(title, keep)
+        return db.create_session(title, keep, vocabulary=clean_vocabulary(body.vocabulary) or "")
 
     @app.get("/api/sessions/{sid}")
     def get_session(sid: str) -> dict:
@@ -163,6 +192,7 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
                      "has_audio": c["audio_path"] is not None}
                     for c in chunks if c["status"] == "failed"],
             gaps=_gaps(chunks),
+            audio_kept_chunks=sum(1 for c in chunks if c["audio_path"]),
         )
         return s
 
@@ -170,8 +200,8 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
     def patch_session(sid: str, body: SessionPatch) -> dict:
         session_or_404(sid)
         title = body.title.strip() if body.title is not None else None
-        return db.update_session(sid, title=title or None, keep_audio=body.keep_audio,
-                                 ended=body.ended)  # type: ignore[return-value]
+        return db.update_session(sid, title=title or None, keep_audio=body.keep_audio, ended=body.ended,
+                                 vocabulary=clean_vocabulary(body.vocabulary))  # type: ignore[return-value]
 
     @app.delete("/api/sessions/{sid}", status_code=204)
     def delete_session(sid: str) -> Response:
@@ -254,11 +284,20 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
         session_or_404(sid)
         return db.segments(sid, after_id)
 
+    def pick_segments(sid: str, version: int | None) -> list[dict]:
+        """The original transcript, or a re-transcribed version of it."""
+        if version is None:
+            return db.segments(sid)
+        v = db.get_version(version)
+        if not v or v["session_id"] != sid:
+            raise HTTPException(404, "version not found")
+        return db.version_segments(version)
+
     @app.get("/api/sessions/{sid}/transcript.txt", response_class=PlainTextResponse)
-    def transcript_txt(sid: str) -> PlainTextResponse:
+    def transcript_txt(sid: str, version: int | None = None) -> PlainTextResponse:
         s = session_or_404(sid)
         lines = [f"{s['title']}", f"Started {s['created_at']}", ""]
-        lines += [f"[{fmt_ts(g['start_ms'])}] {g['text']}" for g in db.segments(sid)]
+        lines += [f"[{fmt_ts(g['start_ms'])}] {g['text']}" for g in pick_segments(sid, version)]
         safe = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in s["title"])[:60]
         return PlainTextResponse(
             "\n".join(lines) + "\n",
@@ -316,20 +355,21 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
         return summary_out(db.get_summary(jid), sid)  # type: ignore[return-value]
 
     @app.get("/api/sessions/{sid}/export.md", response_class=PlainTextResponse)
-    def export_md(sid: str, summary: bool = True, transcript: bool = True) -> PlainTextResponse:
+    def export_md(sid: str, summary: bool = True, transcript: bool = True,
+                  version: int | None = None) -> PlainTextResponse:
         s = session_or_404(sid)
-        text = to_markdown(s, db.segments(sid), db.latest_summary(sid, status="done"),
+        text = to_markdown(s, pick_segments(sid, version), db.latest_summary(sid, status="done"),
                            include_summary=summary, include_transcript=transcript)
         safe = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in s["title"])[:60]
         return PlainTextResponse(text, media_type="text/markdown; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="{safe or "lecture"}.md"'})
 
     @app.get("/api/sessions/{sid}/prompt.txt", response_class=PlainTextResponse)
-    def summary_prompt(sid: str, download: bool = False) -> PlainTextResponse:
+    def summary_prompt(sid: str, download: bool = False, version: int | None = None) -> PlainTextResponse:
         """The summary prompt and fenced transcript, for the user's own model.
         Never calls the configured model, so it works without one."""
         s = session_or_404(sid)
-        segments = db.segments(sid)
+        segments = pick_segments(sid, version)
         if not segments:
             raise HTTPException(422, "there is no transcript yet")
         headers = {"Cache-Control": "no-store"}
@@ -338,6 +378,66 @@ def create_app(settings: Settings | None = None, transcriber: Transcriber | None
             headers["Content-Disposition"] = f'attachment; filename="{safe or "lecture"}-prompt.txt"'
         return PlainTextResponse(build_prompt(s, segments), media_type="text/plain; charset=utf-8",
                                  headers=headers)
+
+    # whisper models -----------------------------------------------------------
+
+    @app.get("/api/models")
+    def list_models() -> dict:
+        return {"current": worker.transcriber.name, "switch": models.status(), "models": models.models()}
+
+    @app.post("/api/model", status_code=202)
+    def switch_model(body: ModelIn) -> dict:
+        """Switch the live model. It is downloaded and loaded first; transcription
+        carries on with the current model until the new one is ready."""
+        if body.name not in MODEL_NAMES:
+            raise HTTPException(422, f"unknown model; choose one of {', '.join(sorted(MODEL_NAMES))}")
+        if not models.switch(body.name):
+            raise HTTPException(409, "a model switch is already under way")
+        return models.status()
+
+    # re-transcription -----------------------------------------------------------
+
+    def version_out(v: dict) -> dict:
+        out = dict(v)
+        fetch = models.fetching.get(v["model"], "")
+        out["downloading"] = v["status"] in ("queued", "running") and fetch == "downloading"
+        return out
+
+    @app.get("/api/sessions/{sid}/versions")
+    def list_versions(sid: str) -> list[dict]:
+        session_or_404(sid)
+        return [version_out(v) for v in db.list_versions(sid)]
+
+    @app.post("/api/sessions/{sid}/versions", status_code=202)
+    def start_version(sid: str, body: VersionIn) -> dict:
+        """Re-transcribe the kept audio with another model. The original
+        transcript stays as it is; the new text is a separate version."""
+        session_or_404(sid)
+        if body.model not in MODEL_NAMES:
+            raise HTTPException(422, f"unknown model; choose one of {', '.join(sorted(MODEL_NAMES))}")
+        chunks = db.chunks_with_audio(sid)
+        if not chunks:
+            raise HTTPException(409, "this lecture's audio was not kept, so it cannot be re-transcribed")
+        if db.active_version(sid):
+            raise HTTPException(409, "this lecture is already being re-transcribed")
+        v = db.create_version(sid, body.model, len(chunks))
+        worker.notify()
+        return version_out(v)
+
+    @app.get("/api/sessions/{sid}/versions/{vid}/segments")
+    def version_segments(sid: str, vid: int) -> list[dict]:
+        session_or_404(sid)
+        return pick_segments(sid, vid)
+
+    @app.post("/api/sessions/{sid}/versions/{vid}/cancel")
+    def cancel_version(sid: str, vid: int) -> dict:
+        session_or_404(sid)
+        v = db.get_version(vid)
+        if not v or v["session_id"] != sid:
+            raise HTTPException(404, "version not found")
+        if v["status"] in ("queued", "running"):
+            db.finish_version(vid, "cancelled")
+        return version_out(db.get_version(vid))  # type: ignore[arg-type]
 
     return app
 

@@ -149,3 +149,44 @@ def test_keeps_up_with_real_time(run):
     speed = run["status"]["speed"]
     print(f"\nreal-time factor: {speed:.3f}  ({run['chunks']} chunks, {run['total_ms'] / 1000:.0f} s audio)")
     assert speed < 1.0
+
+
+VOCAB = "Vigenère cipher, Kasiski examination, one-time pad, Kerckhoffs's principle, frequency analysis"
+
+
+@pytest.fixture(scope="module")
+def model():
+    t = WhisperTranscriber(Settings(whisper_cpu_threads=int(os.environ.get("WHISPER_CPU_THREADS", "4"))),
+                           os.environ.get("LECTERN_TEST_MODEL", "tiny.en"))
+    t.load()
+    return t
+
+
+@pytest.mark.parametrize("kind", ["room-noise", "hum-and-clicks", "near-silence"])
+def test_noise_and_silence_give_no_text(model, tmp_path, kind):
+    """Whisper writes "Thank you." over quiet audio; lectern must not."""
+    rng = np.random.default_rng(1)
+    t = np.arange(16000 * 15) / 16000
+    x = {"room-noise": rng.normal(0, 0.02, t.size),
+         "hum-and-clicks": 0.03 * np.sin(2 * np.pi * 100 * t) + rng.normal(0, 0.005, t.size)
+         + (rng.random(t.size) > 0.9995) * 0.4,
+         "near-silence": rng.normal(0, 0.002, t.size)}[kind]
+    path = tmp_path / f"{kind}.wav"
+    path.write_bytes(to_wav(x))
+    assert model.transcribe(path) == []
+    assert model.transcribe(path, hotwords=VOCAB) == []  # and no vocabulary echoed into it
+
+
+def test_vocabulary_is_not_echoed_into_real_speech(model, tmp_path):
+    from faster_whisper import decode_audio
+
+    files = audio_files()
+    path = tmp_path / "speech.wav"
+    path.write_bytes(to_wav(decode_audio(str(files[0]), sampling_rate=16000)[: 16000 * 15]))
+    plain = " ".join(s.text for s in model.transcribe(path))
+    hinted = " ".join(s.text for s in model.transcribe(path, hotwords=VOCAB))
+    for term in ("vigen", "kasiski", "kerckhoffs", "one-time pad", "frequency analysis"):
+        assert term not in hinted.lower(), hinted
+    if "jfk" in files[0].name:
+        assert recall(JFK, hinted) >= 0.8, hinted
+    assert len(words(hinted)) >= len(words(plain)) * 0.8
