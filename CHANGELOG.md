@@ -6,7 +6,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 - **Copy for your own model**: copies the summary prompt (the built-in summary's instructions and headings) and the fenced, timestamped transcript, to paste into any chatbot or local model. Works with no summary model configured, warns that the transcript leaves the machine if pasted into an online service, and offers a `.txt` download for transcripts too long to paste
 - CodeQL code scanning (advanced setup) for GitHub Actions, JavaScript/TypeScript and Python, on pushes, pull requests and weekly
+- `api/scripts/bench_summary.py` and a made-up two-hour lecture (`api/tests/fake_lecture.py`) to score summaries and compare models without using a real lecture
+### Changed
+- Summaries check the model's work in code (`api/lectern/checks.py`): deadlines said in passing are always listed with their due date; in-class exercises and work already handed in are not actions; introductions are hidden from the model, so no one's personal details reach a summary; only subject terms the lecturer defined are kept; questions answered straight away are dropped; every section keeps a key point, and named methods the lecturer defined are added to the key points if missing. The prompts say the same, including for **Copy for your own model**
 ### Fixed
+- Summary timestamps could point at a nearby line rather than the one an item came from
 - Summaries failed with `TypeError: 'NoneType' object is not iterable`, and the model was not downloaded, when an endpoint's model list returned `"data": null` (as Ollama does with no models installed)
 
 ## [0.2.0] - 2026-12-14

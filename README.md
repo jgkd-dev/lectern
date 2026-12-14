@@ -62,6 +62,18 @@ Press **Summarise** on a lecture, during or after it. The transcript is split in
 - **Live transcription comes first.** The summariser waits while transcription has audio queued, and the bundled Ollama gets a quarter of the normal CPU share.
 - **Hosted models need consent.** If the endpoint is not on this machine or your local network, the app names it and asks before sending a transcript (the API refuses otherwise).
 
+Small models make predictable mistakes, so lectern checks their work in code as well as in the prompt (see `api/lectern/checks.py`):
+
+- **Deadlines said in passing are caught.** Any line that sets work with a time attached ("your report has to be in by five o'clock today") becomes an action with its due date, even if the model missed it.
+- **Only work still to do.** Exercises done in the lecture ("take five minutes now", "have a go now") and work already handed in are not listed as actions.
+- **No introductions or personal details.** Lines where someone introduces themselves ("my name is…, I live in…") are hidden from the model. A transcript has no speaker labels, so a student's introduction can't be told from the lecturer's, and neither is summarised.
+- **Only subject terms are defined,** and only where the lecturer actually defined them; everyday words are dropped.
+- **Only open questions.** A question the lecture answers in the next sentence or two is dropped.
+- **Timestamps point at the right line.** When the model gives the time of a nearby line, the item is moved to the line it actually comes from.
+- **Nothing important left out.** Every section of the lecture keeps at least one key point, and a named method the lecturer defined (the Vigenère cipher, say) is added to the key points if the model left it out.
+
+These checks are for English lectures. They are conservative: when unsure, they keep what the model wrote.
+
 ### Three setups
 Pick one in `.env` (all three are written out in `.env.example`):
 
