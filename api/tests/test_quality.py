@@ -59,7 +59,10 @@ def test_work_already_handed_in_is_not_to_do():
 
 def test_introductions_are_found_and_hidden():
     intros = {t for _, t in LINES if checks.is_introduction(t)}
-    assert intros == {B["intro_student_1"], B["intro_student_2"]}
+    # The lecturer's invitation to introduce yourselves is left out too.
+    assert intros == {B["intro_student_1"], B["intro_student_2"],
+                      "Before we start, I like to have a couple of you introduce yourselves, so we get to know "
+                      "each other a little."}
     assert checks.redact(B["intro_student_1"]) == checks.LEFT_OUT
     assert checks.redact(B["vigenere_def"]) == B["vigenere_def"]
 

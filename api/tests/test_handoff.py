@@ -108,3 +108,12 @@ def test_two_hour_prompt_is_complete():
     _, body, _, _ = fenced(text)
     assert len(body) == 720 and body[-1] == "[01:59:50] Line number 719 of the lecture."
     assert "01:59:59 of transcript" in text
+
+
+def test_the_vocabulary_is_given_as_spellings():
+    session = {"title": "Ciphers", "created_at": "2026-12-14T09:00:00Z", "vocabulary": "Vigenère cipher"}
+    segments = [{"start_ms": 0, "end_ms": 1000, "text": "The Virginia cipher."}]
+    text = build_prompt(session, segments, marker="transcript-abc")
+    before = text.split("<transcript-abc>\n")[1]
+    assert "as the lecturer spells them: Vigenère cipher" in text.split("\n<transcript-abc>")[0]
+    assert "[00:00:00] The Virginia cipher." in before  # the transcript itself is copied as it is

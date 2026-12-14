@@ -71,6 +71,10 @@ def build_prompt(session: dict, segments: list[dict], marker: str | None = None)
     duration = max((s["end_ms"] for s in segments), default=0)
     about = (f'Lecture: "{sanitize(session["title"]).replace(m, "")}", recorded '
              f"{_date(session['created_at'])}, {clock(duration)} of transcript.")
+    vocabulary = sanitize(session.get("vocabulary") or "").replace(m, "")
+    if vocabulary:
+        about += (f" Terms of this module, as the lecturer spells them: {vocabulary}. Speech recognition may "
+                  "have misheard some of them as similar-sounding words; use these spellings.")
     return "\n\n".join((
         INSTRUCTIONS.format(m=m),
         about,
