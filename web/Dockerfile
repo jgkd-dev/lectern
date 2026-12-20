@@ -1,5 +1,5 @@
 # node:22-alpine, pinned by digest (Dependabot keeps it current)
-FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS build
+FROM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4 AS build
 WORKDIR /web
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
