@@ -50,7 +50,7 @@ services:
   ollama:
     <<: *hardening
     profiles: ["ollama"]
-    image: ollama/ollama:0.34.4@sha256:8262851b2846b87c649eddf3e76beb270c52f4d1bc94559f47efde16b0841551
+    image: ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
     user: "${LECTERN_UID:-1000}:${LECTERN_GID:-1000}"
     environment:
       HOME: /tmp
